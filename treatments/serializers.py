@@ -75,8 +75,8 @@ class TreatmentSerializer(serializers.ModelSerializer):
             {
                 'room_id':         r.id,
                 'room_name':       r.name,
-                'room_type':       r.room_type,
-                'room_type_label': dict(Room.ROOM_TYPE_CHOICES).get(r.room_type, r.room_type),
+                'room_type':       r.room_type or None,
+                'room_type_label': dict(Room.ROOM_TYPE_CHOICES).get(r.room_type) if r.room_type else None,
             }
             for r in obj.rooms.all()
         ]
