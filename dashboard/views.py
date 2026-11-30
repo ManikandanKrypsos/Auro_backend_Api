@@ -231,9 +231,9 @@ def _today_occupancy(today):
 
 
 def _reception_tasks(today):
-    """Only 'confirm_appointments' for now: tomorrow's appointments still in 'upcoming' status."""
+    """Only 'confirm_appointments' for now: tomorrow's upcoming appointments not yet confirmed with the patient."""
     tomorrow = today + datetime.timedelta(days=1)
-    count = Appointment.objects.filter(date_time__date=tomorrow, status='upcoming').count()
+    count = Appointment.objects.filter(date_time__date=tomorrow, status='upcoming', is_confirmed=False).count()
     tasks = []
     if count:
         tasks.append({

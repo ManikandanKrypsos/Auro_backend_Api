@@ -45,6 +45,7 @@ class AppointmentSerializer(serializers.ModelSerializer):
     status_id          = serializers.SerializerMethodField()
     consent_status_id  = serializers.SerializerMethodField()
     payment_status_id  = serializers.SerializerMethodField()
+    confirmed_by       = serializers.SerializerMethodField()
     payment_type_id    = serializers.SerializerMethodField()
 
     # Patient
@@ -69,6 +70,7 @@ class AppointmentSerializer(serializers.ModelSerializer):
             'package_id', 'package_detail',
             'status', 'status_id',
             'patient_arrived',
+            'is_confirmed', 'confirmed_at', 'confirmed_by',
             'consent_status', 'consent_status_id', 'consent_form_url',
             'payment_amount',
             'payment_status', 'payment_status_id',
@@ -166,6 +168,10 @@ class AppointmentSerializer(serializers.ModelSerializer):
 
     def get_consent_status_id(self, obj):
         return {'pending':1,'signed':2}.get(obj.consent_status)
+
+    def get_confirmed_by(self, obj):
+        u = obj.confirmed_by if obj.confirmed_by_id else None
+        return {'id': u.id, 'name': u.username or u.email.split('@')[0]} if u else None
 
     def get_payment_status_id(self, obj):
         return {'pending':1,'paid':2,'refunded':3}.get(obj.payment_status)

@@ -55,6 +55,12 @@ class Appointment(models.Model):
     status          = models.CharField(max_length=20, choices=STATUS_CHOICES, default='upcoming')
     patient_arrived = models.BooleanField(default=False)
 
+    # Confirmation with the patient (courtesy call / SMS) — separate from status.
+    # New bookings start unconfirmed; moving the appointment to another date / time un-confirms it.
+    is_confirmed    = models.BooleanField(default=False, db_index=True)
+    confirmed_at    = models.DateTimeField(null=True, blank=True)
+    confirmed_by    = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+
     # Consent
     consent_status  = models.CharField(max_length=20, choices=CONSENT_STATUS_CHOICES, default='pending')
     consent_form_url = models.URLField(blank=True)
@@ -77,6 +83,15 @@ class Appointment(models.Model):
 
     class Meta:
         ordering = ['date_time']
+
+    def save(self, *args, **kwargs):
+        if self.pk and self.is_confirmed:
+            old = type(self)._base_manager.filter(pk=self.pk).values_list('date_time', flat=True).first()
+            if old is not None and old != self.date_time:          # rescheduled → confirm again
+                self.is_confirmed, self.confirmed_at, self.confirmed_by = False, None, None
+                if kwargs.get('update_fields') is not None:
+                    kwargs['update_fields'] = set(kwargs['update_fields']) | {'is_confirmed', 'confirmed_at', 'confirmed_by'}
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.patient.name} — {self.treatment.name} @ {self.date_time}"

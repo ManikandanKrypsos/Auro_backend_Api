@@ -14,6 +14,7 @@ TYPES = {
     'appointment_booked':     ('New appointment',        'Someone booked an appointment with you',              ('therapist',)),
     'appointment_rescheduled': ('Appointment rescheduled', 'One of your appointments moved to a new time',      ('therapist',)),
     'appointment_cancelled':  ('Appointment cancelled',  'One of your appointments was cancelled',             ('therapist',)),
+    'appointment_confirmed':  ('Appointment confirmed',  'A patient confirmed one of your appointments',        ('therapist',)),
     'lead_assigned':          ('Lead assigned',          'A lead was assigned to you',                          ('admin', 'reception')),
     'stock_shortfall':        ('Stock shortfall',        'A completed treatment needed more stock than was available', ('admin',)),
 }
@@ -112,6 +113,12 @@ def appointment_cancelled(appt, actor):
     patient = appt.patient.name if appt.patient else 'A patient'
     notify([appt.staff], 'appointment_cancelled',
            f"{patient}'s appointment on {_when(appt)} was cancelled.", _appt_ref(appt), actor)
+
+
+def appointment_confirmed(appt, actor):
+    patient = appt.patient.name if appt.patient else 'A patient'
+    notify([appt.staff], 'appointment_confirmed',
+           f"{patient} confirmed the appointment on {_when(appt)}.", _appt_ref(appt), actor)
 
 
 def appointment_changed(before, appt, actor):

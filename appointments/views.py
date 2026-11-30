@@ -247,7 +247,7 @@ class AppointmentListView(APIView):
     def get(self, request):
         from django.db.models import Q
         qs = Appointment.objects.select_related(
-            'patient', 'staff', 'treatment', 'room_fk', 'price_plan'
+            'patient', 'staff', 'treatment', 'room_fk', 'price_plan', 'confirmed_by'
         ).all()
 
         # Filter by role — fetch fresh from DB to ensure role is loaded
@@ -292,6 +292,9 @@ class AppointmentListView(APIView):
             qs = qs.filter(status=status)
         if consent:
             qs = qs.filter(consent_status=consent)
+        confirmed = request.query_params.get('is_confirmed')
+        if confirmed in ('true', 'false'):
+            qs = qs.filter(is_confirmed=(confirmed == 'true'))
         if payment_st:
             qs = qs.filter(payment_status=payment_st)
         package_id = request.query_params.get('package_id')
@@ -420,7 +423,7 @@ class AppointmentDetailView(APIView):
     def _get(self, pk):
         try:
             return Appointment.objects.select_related(
-                'patient', 'staff', 'treatment', 'room_fk', 'price_plan'
+                'patient', 'staff', 'treatment', 'room_fk', 'price_plan', 'confirmed_by'
             ).get(pk=pk)
         except Appointment.DoesNotExist:
             return None
@@ -441,12 +444,17 @@ class AppointmentDetailView(APIView):
         clash = self._reschedule_conflict(appt, request.data)
         if clash:
             return Response(clash, status=409)
+        confirm = request.data.get('is_confirmed')
+        if confirm is not None and str(confirm).lower() not in ('true', 'false', '1', '0'):
+            return Response({'is_confirmed': ['Must be true or false.']}, status=400)
         serializer = AppointmentWriteSerializer(appt, data=request.data, partial=True)
         if serializer.is_valid():
             before = (appt.staff_id, appt.date_time, appt.status)
             appt = serializer.save()
             from notifications import service as notify
             notify.appointment_changed(before, appt, request.user)
+            if confirm is not None and 'date' not in request.data and 'time' not in request.data:
+                set_confirmed(appt, str(confirm).lower() in ('true', '1'), request.user)
             return Response(AppointmentSerializer(appt).data)
         return Response(serializer.errors, status=400)
 
@@ -602,6 +610,44 @@ class AppointmentArrivalView(APIView):
             'message':         'Patient arrival status updated.',
             'patient_arrived': appt.patient_arrived,
         })
+
+
+def set_confirmed(appt, value, user):
+    """Confirm / un-confirm with the patient. Returns True if it changed."""
+    if appt.is_confirmed == value:
+        return False
+    appt.is_confirmed = value
+    appt.confirmed_at = timezone.now() if value else None
+    appt.confirmed_by = user if value else None
+    appt.save(update_fields=['is_confirmed', 'confirmed_at', 'confirmed_by', 'updated_at'])
+    if value:
+        from notifications import service as notify
+        notify.appointment_confirmed(appt, user)
+    return True
+
+
+class AppointmentConfirmView(APIView):
+    """
+    POST /api/appointments/<id>/confirm/     {}  or  {"confirmed": false} to undo     (admin + reception)
+    Marks that the patient confirmed the appointment (courtesy call / SMS). Only upcoming / in-session
+    appointments can be confirmed. Returns the appointment.
+    """
+    permission_classes = [IsAdminOrReception]
+
+    def post(self, request, pk):
+        from utils.api_errors import error, validation_error
+        appt = Appointment.objects.select_related('patient', 'staff', 'treatment', 'room_fk', 'price_plan',
+                                                  'confirmed_by').filter(pk=pk).first()
+        if not appt:
+            return error(404, 'appointment_not_found', 'Appointment not found.')
+        raw = request.data.get('confirmed', True)
+        if str(raw).lower() not in ('true', 'false', '1', '0'):
+            return validation_error({'confirmed': 'Must be true or false.'})
+        value = str(raw).lower() in ('true', '1')
+        if value and appt.status not in ('upcoming', 'in_session'):
+            return error(400, 'not_confirmable', f'A {appt.get_status_display().lower()} appointment can\'t be confirmed.')
+        set_confirmed(appt, value, request.user)
+        return Response(AppointmentSerializer(appt).data)
 
 
 class AppointmentConsentView(APIView):
@@ -984,7 +1030,7 @@ class TodayAppointmentsView(APIView):
     def get(self, request):
         today = timezone.now().date()
         qs = Appointment.objects.select_related(
-            'patient', 'staff', 'treatment', 'room_fk'
+            'patient', 'staff', 'treatment', 'room_fk', 'confirmed_by'
         ).filter(date_time__date=today)
 
         if request.user.role == 'therapist':
@@ -993,9 +1039,14 @@ class TodayAppointmentsView(APIView):
         status = request.query_params.get('status')
         if status:
             qs = qs.filter(status=status)
+        unconfirmed = qs.filter(status='upcoming', is_confirmed=False).count()
+        confirmed = request.query_params.get('is_confirmed')
+        if confirmed in ('true', 'false'):
+            qs = qs.filter(is_confirmed=(confirmed == 'true'))
 
         return Response({
             'date':             str(today),
+            'unconfirmed':      unconfirmed,
             'total':            qs.count(),
             'upcoming':         qs.filter(status='upcoming').count(),
             'completed':        qs.filter(status='completed').count(),
@@ -1018,7 +1069,7 @@ class CalendarView(APIView):
     def get(self, request):
         from django.db.models import Q
         qs = Appointment.objects.select_related(
-            'patient', 'staff', 'treatment', 'room_fk'
+            'patient', 'staff', 'treatment', 'room_fk', 'confirmed_by'
         ).exclude(status='cancelled')
 
         if hasattr(request.user, 'role') and request.user.role == 'therapist':

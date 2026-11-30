@@ -167,6 +167,7 @@ class DayScheduleView(APIView):
                     'room_name':       a.room_fk.name if a.room_fk else None,
                     'status':          a.status,
                     'patient_arrived': a.patient_arrived,
+                    'is_confirmed':    a.is_confirmed,
                 })
             blocked.sort(key=lambda r: (r['start'], r['end']))
             staff_out.append({
@@ -209,6 +210,7 @@ class DayScheduleView(APIView):
                     'patient_name':   a.patient.name if a.patient else None,
                     'treatment':      a.treatment.name if a.treatment else None,
                     'status':         a.status,
+                    'is_confirmed':   a.is_confirmed,
                 })
             blocked.sort(key=lambda x: (x['start'], x['end']))
             rooms_out.append({

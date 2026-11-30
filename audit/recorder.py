@@ -29,6 +29,8 @@ ACTIONS = {
     'appointment_created':        ('clinical', 'Appointment booked'),
     'appointment_rescheduled':    ('clinical', 'Appointment rescheduled'),
     'appointment_status_changed': ('clinical', 'Appointment status changed'),
+    'appointment_confirmed':      ('clinical', 'Appointment confirmed with patient'),
+    'appointment_unconfirmed':    ('clinical', 'Appointment confirmation removed'),
     'appointment_updated':        ('clinical', 'Appointment updated'),
     'appointment_deleted':        ('clinical', 'Appointment deleted'),
     'session_note_created':       ('clinical', 'Session note added'),
@@ -179,7 +181,7 @@ class PatientSpec(Spec):
 class AppointmentSpec(Spec):
     target_type, prefix = 'appointment', 'appointment'
     fields = ('date_time', 'duration', 'staff', 'room_fk', 'treatment', 'price_plan', 'package', 'status',
-              'session_number', 'patient_arrived', 'consent_status', 'consent_form_url', 'notes')
+              'session_number', 'patient_arrived', 'is_confirmed', 'consent_status', 'consent_form_url', 'notes')
     file_fields = ('consent_form_url',)
     SLOT = {'date_time', 'duration', 'staff', 'room_fk'}
 
@@ -195,6 +197,8 @@ class AppointmentSpec(Spec):
             return 'appointment_rescheduled', ''
         if 'status' in changed:
             return 'appointment_status_changed', f"{before.get('status')} → {after.get('status')}"
+        if changed == ['is_confirmed']:
+            return ('appointment_confirmed' if after.get('is_confirmed') else 'appointment_unconfirmed'), ''
         return 'appointment_updated', ''
 
 

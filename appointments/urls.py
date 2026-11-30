@@ -4,6 +4,7 @@ from .views import (
     AppointmentDetailView,
     AppointmentStatusView,
     AppointmentArrivalView,
+    AppointmentConfirmView,
     AppointmentConsentView,
     AppointmentMetaView,
     AvailableSlotsView,
@@ -23,6 +24,7 @@ urlpatterns = [
     path('<int:pk>/',               AppointmentDetailView.as_view()),  # GET, PATCH, DELETE
     path('<int:pk>/status/',        AppointmentStatusView.as_view()),  # PATCH status
     path('<int:pk>/arrived/',       AppointmentArrivalView.as_view()), # PATCH arrived
+    path('<int:pk>/confirm/',       AppointmentConfirmView.as_view()), # POST confirm with the patient
     path('<int:pk>/consent/',       AppointmentConsentView.as_view()), # PATCH consent
     path('<int:pk>/consumption/',   AppointmentConsumptionView.as_view()),  # GET usage / pre-fill · POST confirm usage
     path('consumption/pending/',    PendingConsumptionView.as_view()),      # GET sessions still to confirm
