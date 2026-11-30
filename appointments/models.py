@@ -83,6 +83,7 @@ class Appointment(models.Model):
 
     class Meta:
         ordering = ['date_time']
+        indexes = [models.Index(fields=['clinic', 'date_time'], name='appt_clinic_datetime')]   # date-range lists
 
     def save(self, *args, **kwargs):
         if self.pk and self.is_confirmed:

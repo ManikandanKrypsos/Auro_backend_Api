@@ -230,8 +230,9 @@ class AppointmentListView(APIView):
     """
     GET  /api/appointments/           — list all appointments
          ?date=2026-04-30             filter by date
-         ?date_from=2026-04-01        filter range start
-         ?date_to=2026-04-30          filter range end
+         ?start_date=2026-04-01       range start, inclusive (alias: date_from)
+         ?end_date=2026-04-30         range end, inclusive (alias: date_to)
+                                      — on the appointment's own date (clinic local time); bad dates → 400
          ?staff_id=8                  filter by staff
          ?status=upcoming             filter by status
          ?search=patient_name         search by patient name
@@ -263,8 +264,8 @@ class AppointmentListView(APIView):
 
         today      = request.query_params.get('today')
         date       = request.query_params.get('date')
-        date_from  = request.query_params.get('date_from')
-        date_to    = request.query_params.get('date_to')
+        date_from  = request.query_params.get('start_date') or request.query_params.get('date_from')
+        date_to    = request.query_params.get('end_date') or request.query_params.get('date_to')
         staff_id   = request.query_params.get('staff_id')
         status     = request.query_params.get('status')
         consent    = request.query_params.get('consent_status')
@@ -278,14 +279,25 @@ class AppointmentListView(APIView):
             parsed = parse_date(date)
             if parsed:
                 qs = qs.filter(date_time__date=parsed)
-        if date_from:
-            parsed = parse_date(date_from)
-            if parsed:
-                qs = qs.filter(date_time__date__gte=parsed)
-        if date_to:
-            parsed = parse_date(date_to)
-            if parsed:
-                qs = qs.filter(date_time__date__lte=parsed)
+        # Date range on the appointment date, as clinic-local day boundaries (uses the date_time index)
+        from payments.metrics import day_start
+        from utils.api_errors import validation_error
+        range_errors, bounds = {}, {}
+        for key, value in (('start_date', date_from), ('end_date', date_to)):
+            if value:
+                parsed = parse_date(str(value).strip())
+                if not parsed:
+                    range_errors[key] = 'Use YYYY-MM-DD.'
+                bounds[key] = parsed
+        if not range_errors and bounds.get('start_date') and bounds.get('end_date') \
+                and bounds['start_date'] > bounds['end_date']:
+            range_errors['start_date'] = 'Must be on or before end_date.'
+        if range_errors:
+            return validation_error(range_errors)
+        if bounds.get('start_date'):
+            qs = qs.filter(date_time__gte=day_start(bounds['start_date']))
+        if bounds.get('end_date'):
+            qs = qs.filter(date_time__lt=day_start(bounds['end_date'] + datetime.timedelta(days=1)))
         if staff_id:
             qs = qs.filter(staff__id=staff_id)
         if status:
