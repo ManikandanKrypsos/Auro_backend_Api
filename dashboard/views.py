@@ -244,6 +244,31 @@ def _reception_tasks(today):
     return tasks
 
 
+def _setup_tasks():
+    """
+    "Finish clinic setup" checklist for the admin dashboard — live state: an item shows while it is
+    missing right now (also if it was set up once and later removed), and disappears once it is done.
+    """
+    from rooms.models import Room
+    therapists = User.objects.filter(role='therapist', is_active=True)
+    tasks = []
+    if not Treatment.objects.exists():
+        tasks.append({'type': 'setup_missing_services', 'label': 'Add at least one treatment/service', 'count': 1})
+    if not Room.objects.exists():
+        tasks.append({'type': 'setup_missing_rooms', 'label': 'Add at least one room', 'count': 1})
+    if not therapists.exists():
+        tasks.append({'type': 'setup_missing_therapists', 'label': 'Add at least one therapist', 'count': 1})
+    else:
+        no_hours = therapists.exclude(pk__in=StaffWorkingHours.objects.values('staff_id')).count()
+        if no_hours:
+            tasks.append({'type': 'setup_missing_therapist_hours',
+                          'label': f"Set working hours for {no_hours} therapist{'s' if no_hours != 1 else ''}",
+                          'count': no_hours})
+    if not ClinicHours.objects.filter(is_open=True, open_time__isnull=False, close_time__isnull=False).exists():
+        tasks.append({'type': 'setup_missing_hours', 'label': "Set the clinic's weekly hours", 'count': 1})
+    return tasks
+
+
 class DashboardView(APIView):
     """
     GET /api/dashboard/
@@ -571,6 +596,7 @@ class DashboardView(APIView):
             **admin_data,
             'role':  'admin',
             'today': base['today'],
+            'tasks': _setup_tasks() + base['tasks'],          # setup checklist first: nothing works without it
         })
 
 
