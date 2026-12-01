@@ -222,7 +222,7 @@ def ordered_page(request, qs):
     ordering = request.query_params.get('ordering', '').strip()
     if ordering and ordering not in APPOINTMENT_ORDERINGS:
         return Response({'ordering': 'Use date_time, -date_time, created_at or -created_at.'}, status=400)
-    qs = qs.order_by(ordering or 'date_time', 'id')
+    qs = qs.select_related('patient', 'staff', 'treatment', 'room_fk', 'price_plan', 'package', 'confirmed_by').order_by(ordering or 'date_time', 'id')
     return paginate(request, qs, lambda rows: AppointmentSerializer(rows, many=True).data)
 
 
@@ -1139,11 +1139,12 @@ class CalendarView(APIView):
 
             # Group by date
             grouped = {}
-            for appt in qs:
+            rows = list(qs)
+            for appt, data in zip(rows, AppointmentSerializer(rows, many=True).data):
                 day = str(appt.date_time.date())
                 if day not in grouped:
                     grouped[day] = []
-                grouped[day].append(AppointmentSerializer(appt).data)
+                grouped[day].append(data)
 
             # Fill all days in range even if no appointments
             result = []

@@ -30,6 +30,41 @@ CONSENT_STATUS_MAP = {
 
 
 
+def last_visits_for(patient_ids):
+    """
+    {patient_id: [(appointment_id, date, treatment_name), ...]} — each patient's two most
+    recent completed appointments, in ONE query (two so a row can skip itself).
+    """
+    from django.db.models import F, Window
+    from django.db.models.functions import RowNumber
+    ids = {pid for pid in patient_ids if pid}
+    if not ids:
+        return {}
+    rows = (Appointment.objects
+            .filter(patient_id__in=ids, status='completed')
+            .annotate(_rn=Window(RowNumber(), partition_by=[F('patient_id')],
+                                 order_by=[F('date_time').desc(), F('id').desc()]))
+            .filter(_rn__lte=2)
+            .order_by('patient_id', '_rn')
+            .values_list('patient_id', 'id', 'date_time', 'treatment__name'))
+    out = {}
+    for pid, aid, dt, tname in rows:
+        out.setdefault(pid, []).append((aid, dt, tname))
+    return out
+
+
+class AppointmentListSerializer(serializers.ListSerializer):
+    """many=True: looks up every row's patient last-visit in one query instead of one per row."""
+    def to_representation(self, data):
+        items = list(data.all() if hasattr(data, 'all') else data)
+        from django.db.models import prefetch_related_objects
+        # Fills in only the relations the caller's queryset didn't select_related
+        prefetch_related_objects(items, 'patient', 'staff', 'treatment', 'room_fk',
+                                 'price_plan', 'package', 'confirmed_by')
+        self.child.context['_last_visits'] = last_visits_for(a.patient_id for a in items)
+        return super().to_representation(items)
+
+
 class AppointmentSerializer(serializers.ModelSerializer):
     """Full read serializer with all nested objects."""
 
@@ -59,6 +94,7 @@ class AppointmentSerializer(serializers.ModelSerializer):
 
     class Meta:
         model  = Appointment
+        list_serializer_class = AppointmentListSerializer
         fields = [
             'id',
             'patient_detail',
@@ -85,10 +121,15 @@ class AppointmentSerializer(serializers.ModelSerializer):
         if p.dob:
             today = datetime.date.today()
             age   = today.year - p.dob.year - ((today.month, today.day) < (p.dob.month, p.dob.day))
-        # Last visit
-        last = Appointment.objects.filter(
-            patient=p, status='completed'
-        ).exclude(id=obj.id).order_by('-date_time').first()
+        # Last visit (excluding this appointment) — batched when serialising a list
+        cache = self.context.get('_last_visits')
+        if cache is None:
+            cache = last_visits_for([p.id])
+        last_dt = last_name = None
+        for aid, dt, tname in cache.get(p.id, []):
+            if aid != obj.id:
+                last_dt, last_name = dt, tname
+                break
         return {
             'id':           p.id,
             'patient_id':   p.patient_id,
@@ -99,8 +140,8 @@ class AppointmentSerializer(serializers.ModelSerializer):
             'age':          age,
             'image':        p.image or None,
             'last_visit':   {
-                'date':      str(last.date_time.date()) if last else None,
-                'treatment': last.treatment.name if last else None,
+                'date':      str(last_dt.date()) if last_dt else None,
+                'treatment': last_name if last_dt else None,
             }
         }
 
@@ -466,4 +507,4 @@ class AvailableSlotsSerializer(serializers.Serializer):
     """
     staff_id = serializers.IntegerField()
     date     = serializers.DateField()
-    duration = serializers.IntegerField(default=60)
+    duration = serializers.IntegerField(default=60)

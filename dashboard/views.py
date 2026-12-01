@@ -432,16 +432,32 @@ class DashboardView(APIView):
         rev_month      = received_total(month_first, month_last)
         rev_last_month = received_total(last_first, last_last)
 
+        # All appointment counts in two queries instead of one per number
+        def tally(qs):
+            return qs.aggregate(
+                total=Count('id'),
+                completed=Count('id', filter=Q(status='completed')),
+                cancelled=Count('id', filter=Q(status='cancelled')),
+                no_show=Count('id', filter=Q(status='no_show')),
+                arrived=Count('id', filter=Q(patient_arrived=True)),
+            )
+        t_today, t_month = tally(appts_today), tally(appts_month)
+        t_prev = in_dates(all_appts, last_first, today).aggregate(
+            yesterday=Count('id', filter=Q(date_time__gte=_day_start(yesterday), date_time__lt=start_of_today)),
+            last_month=Count('id', filter=Q(date_time__lt=start_of_month)),
+            last_month_cancelled=Count('id', filter=Q(date_time__lt=start_of_month, status='cancelled')),
+        )
+
         # Today appointments trend
-        total_today    = appts_today.count()
-        total_yesterday = appts_yesterday.count()
+        total_today    = t_today['total']
+        total_yesterday = t_prev['yesterday']
 
         # Cancellation rate
-        total_month  = appts_month.count()
-        cancelled    = appts_month.filter(status='cancelled').count()
+        total_month  = t_month['total']
+        cancelled    = t_month['cancelled']
         cancel_curr  = round((cancelled / total_month * 100), 1) if total_month > 0 else 0
-        total_lm     = appts_last_month.count()
-        cancelled_lm = appts_last_month.filter(status='cancelled').count()
+        total_lm     = t_prev['last_month']
+        cancelled_lm = t_prev['last_month_cancelled']
         cancel_prev  = round((cancelled_lm / total_lm * 100), 1) if total_lm > 0 else 0
 
         # Rebooking rate
@@ -517,16 +533,21 @@ class DashboardView(APIView):
 
         # Staff performance
         staff_perf = []
+        staff_counts = {
+            row['staff_id']: row for row in appts_month.values('staff_id').annotate(
+                total=Count('id'), completed=Count('id', filter=Q(status='completed')))
+        }
+        staff_revenue = received_by(month_first, month_last, 'invoice__appointment__staff_id')
         for s in User.objects.filter(role='therapist'):
-            sa = appts_month.filter(staff=s)
+            sc = staff_counts.get(s.id, {})
             staff_perf.append({
                 'staff_id':        s.id,
                 'name':            s.username or s.email.split('@')[0],
                 'profile_image':   s.profile_image or None,
                 'specialist_area': s.specialist_area,
-                'total':           sa.count(),
-                'completed':       sa.filter(status='completed').count(),
-                'revenue':         received_total(month_first, month_last, staff_id=s.id),
+                'total':           sc.get('total', 0),
+                'completed':       sc.get('completed', 0),
+                'revenue':         staff_revenue.get(s.id, 0.0),
             })
         staff_perf.sort(key=lambda x: x['revenue'], reverse=True)
 
@@ -546,16 +567,16 @@ class DashboardView(APIView):
             },
             'today': {
                 'appointments': _calc_trend(total_today, total_yesterday),
-                'checked_in':   appts_today.filter(patient_arrived=True).count(),
-                'cancelled':    appts_today.filter(status='cancelled').count(),
-                'no_show':      appts_today.filter(status='no_show').count(),
+                'checked_in':   t_today['arrived'],
+                'cancelled':    t_today['cancelled'],
+                'no_show':      t_today['no_show'],
                 'new_patients': Patient.objects.filter(created_at__gte=start_of_today).count(),
             },
             'appointments': {
                 'this_month': total_month,
-                'completed':  appts_month.filter(status='completed').count(),
+                'completed':  t_month['completed'],
                 'cancelled':  cancelled,
-                'no_show':    appts_month.filter(status='no_show').count(),
+                'no_show':    t_month['no_show'],
             },
             'cancellation_rate': _calc_trend(cancel_curr, cancel_prev),
             'rebooking_rate':    _calc_trend(rebook_curr, rebook_prev),

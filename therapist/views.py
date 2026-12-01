@@ -231,11 +231,12 @@ class TherapistScheduleView(APIView):
 
                 # Group by date
                 grouped = {}
-                for appt in qs:
+                rows = list(qs)
+                for appt, data in zip(rows, AppointmentSerializer(rows, many=True).data):
                     day = str(appt.date_time.date())
                     if day not in grouped:
                         grouped[day] = []
-                    grouped[day].append(AppointmentSerializer(appt).data)
+                    grouped[day].append(data)
 
                 result = []
                 current = ps
