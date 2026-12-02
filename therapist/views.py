@@ -22,7 +22,8 @@ class TherapistAppointmentsView(APIView):
     ?date=2026-05-06
     ?status=upcoming|completed|cancelled
     ?search=patient_name
-    ?date_from=2026-05-01&date_to=2026-05-31
+    ?start_date=2026-05-01&end_date=2026-05-31   inclusive, either optional (aliases date_from / date_to);
+                                                same rules as /api/appointments/ — bad date or start > end → 400
     ?ordering=-date_time            date_time (default) | -date_time | created_at | -created_at
     ?page=1&page_size=20            optional pagination (max 100) → {count, page, page_size, total_pages, results}
     """
@@ -43,8 +44,6 @@ class TherapistAppointmentsView(APIView):
         # Apply filters
         today_param = request.query_params.get('today')
         date        = request.query_params.get('date')
-        date_from   = request.query_params.get('date_from')
-        date_to     = request.query_params.get('date_to')
         status      = request.query_params.get('status')
         search      = request.query_params.get('search', '').strip()
         consent     = request.query_params.get('consent_status')
@@ -56,14 +55,10 @@ class TherapistAppointmentsView(APIView):
             parsed = parse_date(date)
             if parsed:
                 qs = qs.filter(date_time__date=parsed)
-        if date_from:
-            parsed = parse_date(date_from)
-            if parsed:
-                qs = qs.filter(date_time__date__gte=parsed)
-        if date_to:
-            parsed = parse_date(date_to)
-            if parsed:
-                qs = qs.filter(date_time__date__lte=parsed)
+        from appointments.views import date_range
+        qs, range_error = date_range(request, qs)
+        if range_error:
+            return range_error
         if status:
             qs = qs.filter(status=status)
         if consent:

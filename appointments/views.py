@@ -216,6 +216,39 @@ def _update_patient_category(patient):
 APPOINTMENT_ORDERINGS = ('date_time', '-date_time', 'created_at', '-created_at')
 
 
+def date_range(request, qs):
+    """
+    ?start_date= / ?end_date= (aliases date_from / date_to), YYYY-MM-DD, both inclusive, either optional,
+    on the appointment's clinic-local date (uses the clinic+date_time index).
+    Returns (qs, None) or (qs, 400 response) for a bad date or start after end.
+    """
+    from payments.metrics import day_start
+    from utils.api_errors import validation_error
+    params = request.query_params
+    raw = {'start_date': params.get('start_date') or params.get('date_from'),
+           'end_date':   params.get('end_date') or params.get('date_to')}
+    errors, bounds = {}, {}
+    for key, value in raw.items():
+        if value:
+            try:
+                parsed = parse_date(str(value).strip())
+            except ValueError:                  # well-formed but impossible, e.g. 2026-13-01
+                parsed = None
+            if not parsed:
+                errors[key] = 'Use YYYY-MM-DD (a real date).'
+            bounds[key] = parsed
+    if not errors and bounds.get('start_date') and bounds.get('end_date') \
+            and bounds['start_date'] > bounds['end_date']:
+        errors['start_date'] = 'Must be on or before end_date.'
+    if errors:
+        return qs, validation_error(errors)
+    if bounds.get('start_date'):
+        qs = qs.filter(date_time__gte=day_start(bounds['start_date']))
+    if bounds.get('end_date'):
+        qs = qs.filter(date_time__lt=day_start(bounds['end_date'] + datetime.timedelta(days=1)))
+    return qs, None
+
+
 def ordered_page(request, qs):
     """?ordering= (date_time default) + optional ?page/?page_size — shared by the appointment list endpoints."""
     from utils.pagination import paginate
@@ -264,8 +297,6 @@ class AppointmentListView(APIView):
 
         today      = request.query_params.get('today')
         date       = request.query_params.get('date')
-        date_from  = request.query_params.get('start_date') or request.query_params.get('date_from')
-        date_to    = request.query_params.get('end_date') or request.query_params.get('date_to')
         staff_id   = request.query_params.get('staff_id')
         status     = request.query_params.get('status')
         consent    = request.query_params.get('consent_status')
@@ -279,25 +310,9 @@ class AppointmentListView(APIView):
             parsed = parse_date(date)
             if parsed:
                 qs = qs.filter(date_time__date=parsed)
-        # Date range on the appointment date, as clinic-local day boundaries (uses the date_time index)
-        from payments.metrics import day_start
-        from utils.api_errors import validation_error
-        range_errors, bounds = {}, {}
-        for key, value in (('start_date', date_from), ('end_date', date_to)):
-            if value:
-                parsed = parse_date(str(value).strip())
-                if not parsed:
-                    range_errors[key] = 'Use YYYY-MM-DD.'
-                bounds[key] = parsed
-        if not range_errors and bounds.get('start_date') and bounds.get('end_date') \
-                and bounds['start_date'] > bounds['end_date']:
-            range_errors['start_date'] = 'Must be on or before end_date.'
-        if range_errors:
-            return validation_error(range_errors)
-        if bounds.get('start_date'):
-            qs = qs.filter(date_time__gte=day_start(bounds['start_date']))
-        if bounds.get('end_date'):
-            qs = qs.filter(date_time__lt=day_start(bounds['end_date'] + datetime.timedelta(days=1)))
+        qs, range_error = date_range(request, qs)
+        if range_error:
+            return range_error
         if staff_id:
             qs = qs.filter(staff__id=staff_id)
         if status:
