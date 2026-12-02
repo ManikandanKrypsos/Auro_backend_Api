@@ -536,6 +536,8 @@ class AppointmentStatusView(APIView):
     Status options: upcoming | in_session | completed | cancelled | no_show
     no_show: only once the appointment's start time has passed.
     Admin / reception: any appointment. Therapists: only their own.
+    Completing a course session: optional "course_progress": {"progress_pct"?, "note"?} (or true = suggested %)
+    logs a progress entry; the response's course.progress has completed/total + suggested_progress_pct.
     """
     permission_classes = [IsAuthenticated]
 
@@ -554,6 +556,11 @@ class AppointmentStatusView(APIView):
         if status == 'no_show' and appt.date_time > timezone.now():
             return Response({'error': "An appointment can only be marked as a no-show once its start time has passed.",
                              'code': 'not_started'}, status=400)
+        from packages.course_links import parse_course_progress
+        course_progress, err = parse_course_progress(request.data.get('course_progress') if status == 'completed' else None)
+        if err:
+            from utils.api_errors import validation_error
+            return validation_error(err)
 
         status_before = appt.status
         appt.status = status
@@ -599,6 +606,9 @@ class AppointmentStatusView(APIView):
         if status == 'completed':
             from treatments.consumption import summary
             data['consumption'] = summary(appt)      # stock taken; warnings if anything was short
+            from packages.course_links import completion_progress, log_completion_progress
+            log_completion_progress(appt, request.user, course_progress)
+            data['course'] = completion_progress(appt)
         return Response(data)
 
 

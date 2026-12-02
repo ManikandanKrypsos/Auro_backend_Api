@@ -93,9 +93,11 @@ class SessionDetailView(APIView):
                 date_time__gt=appt.date_time
             ).order_by('date_time').first()
 
+        from packages.course_links import course_for
         return Response({
             'appointment_id': appt.id,
             'status':         appt.status,
+            'course':         course_for(appt),     # protocol + session x of y, or null
 
             # Patient info
             'patient': {
@@ -189,8 +191,11 @@ class SessionCompleteView(APIView):
         "next_treatment":         "HydraBalance — in 2-3 weeks",
         "before_photo":           "https://...",
         "after_photo":            "https://...",
-        "therapist_note_for_next": "Focus on dehydrated area next session"
+        "therapist_note_for_next": "Focus on dehydrated area next session",
+        "course_progress":        {"progress_pct": 50, "note": "..."}   optional, or true = suggested %
     }
+    Response "course": null, or the course block + progress {completed_sessions, total_sessions,
+    suggested_progress_pct, entry_id} so the app can pre-fill a progress entry.
     """
     permission_classes = [IsAuthenticated]
 
@@ -204,6 +209,11 @@ class SessionCompleteView(APIView):
 
         if appt.status == 'completed':
             return Response({'error': 'Session already completed.'}, status=400)
+        from packages.course_links import parse_course_progress
+        cp, err = parse_course_progress(request.data.get('course_progress'))
+        if err:
+            from utils.api_errors import validation_error
+            return validation_error(err)
 
         # Handle image uploads (supports both file upload and URL)
         from utils.image_upload import get_image_value
@@ -244,13 +254,17 @@ class SessionCompleteView(APIView):
         _update_patient_category(appt.patient)
 
         from treatments.consumption import summary
-        return Response({
+        from packages.course_links import completion_progress, log_completion_progress
+        log_completion_progress(appt, request.user, cp)
+        resp = {
             'message':    'Session completed successfully.',
             'note_id':    note.id,
             'appointment_id': appt.id,
             'status':     'completed',
             'consumption': summary(appt),      # stock taken; warnings if anything was short
-        })
+            'course':     completion_progress(appt),
+        }
+        return Response(resp)
 
 
 class SessionNoteUpdateView(APIView):

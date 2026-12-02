@@ -62,6 +62,8 @@ class AppointmentListSerializer(serializers.ListSerializer):
         prefetch_related_objects(items, 'patient', 'staff', 'treatment', 'room_fk',
                                  'price_plan', 'package', 'confirmed_by')
         self.child.context['_last_visits'] = last_visits_for(a.patient_id for a in items)
+        from packages.course_links import course_links
+        self.child.context['_courses'] = course_links(items)
         return super().to_representation(items)
 
 
@@ -91,6 +93,8 @@ class AppointmentSerializer(serializers.ModelSerializer):
     treatment_detail = serializers.SerializerMethodField()
     # Room
     room_detail    = serializers.SerializerMethodField()
+    # Treatment course this session belongs to (protocol + "session 3 of 6"), or null
+    course         = serializers.SerializerMethodField()
 
     class Meta:
         model  = Appointment
@@ -104,6 +108,7 @@ class AppointmentSerializer(serializers.ModelSerializer):
             'date', 'time', 'duration',
             'session_number', 'total_sessions',
             'package_id', 'package_detail',
+            'course',
             'status', 'status_id',
             'patient_arrived',
             'is_confirmed', 'confirmed_at', 'confirmed_by',
@@ -114,6 +119,13 @@ class AppointmentSerializer(serializers.ModelSerializer):
             'notes',
             'updated_at',
         ]
+
+    def get_course(self, obj):
+        cache = self.context.get('_courses')
+        if cache is not None and obj.id in cache:
+            return cache[obj.id]
+        from packages.course_links import course_for
+        return course_for(obj)
 
     def get_patient_detail(self, obj):
         p = obj.patient
@@ -507,4 +519,4 @@ class AvailableSlotsSerializer(serializers.Serializer):
     """
     staff_id = serializers.IntegerField()
     date     = serializers.DateField()
-    duration = serializers.IntegerField(default=60)
+    duration = serializers.IntegerField(default=60)

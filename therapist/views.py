@@ -116,6 +116,10 @@ class TherapistTodayView(APIView):
             status='upcoming'
         ).order_by('date_time')[:5]
 
+        from packages.course_links import course_links
+        shown = ([current] if current else []) + list(next_up)
+        courses = course_links(shown)
+
         def fmt(a):
             from django.utils import timezone as tz
             dt = tz.localtime(a.date_time) if a.date_time and tz.is_aware(a.date_time) else a.date_time
@@ -130,6 +134,7 @@ class TherapistTodayView(APIView):
                 'status':          a.status,
                 'patient_arrived': a.patient_arrived,
                 'consent_status':  a.consent_status,
+                'course':          courses.get(a.id),
             }
 
         return Response({

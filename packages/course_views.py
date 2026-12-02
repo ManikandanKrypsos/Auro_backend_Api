@@ -9,6 +9,7 @@ PATCH  /api/courses/<id>/                                 goal, target_date, sta
 DELETE /api/courses/<id>/                                 admin / reception
 POST   /api/courses/<id>/reset-protocol/                  copy the protocol from the service again
 POST   /api/courses/<id>/progress/                        {date?, progress_pct?, note?, appointment_id?}
+                                                          entries with an appointment carry consumption_summary
 PATCH  /api/courses/<id>/progress/<entry_id>/   DELETE
 POST   /api/courses/<id>/plan/                            {planned_date, planned_time?, staff_id?, notes?, session_number?, appointment_id?}
 PATCH  /api/courses/<id>/plan/<planned_id>/     DELETE
@@ -123,6 +124,8 @@ def serialize(course):
     total = course.package.total_sessions if course.package_id else (max([p.session_number for p in plan], default=0) or None)
     entries = list(course.progress_entries.select_related('created_by', 'appointment'))
     latest_pct = next((e.progress_pct for e in entries if e.progress_pct is not None), None)
+    from .course_links import consumption_summaries
+    used = consumption_summaries(e.appointment_id for e in entries)
     t = course.treatment
     customized = any(
         (getattr(course, f) or (None if f.endswith('_value') else ('' if f != 'contraindications' else [])))
@@ -141,6 +144,7 @@ def serialize(course):
         'progress': [{
             'id': e.id, 'date': str(e.date), 'progress_pct': e.progress_pct, 'note': e.note,
             'appointment_id': e.appointment_id, 'by': _name(e.created_by), 'created_at': e.created_at.isoformat(),
+            'consumption_summary': used.get(e.appointment_id),     # products used in that session, or null
         } for e in entries],
         'sessions': {
             'total': total, 'completed': len(completed),
