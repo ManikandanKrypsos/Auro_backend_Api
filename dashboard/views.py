@@ -555,6 +555,16 @@ class DashboardView(APIView):
         chart_range   = _get_chart_range(request)
         revenue_chart = _build_revenue_chart(chart_range, today)
 
+        # Equipment: total + count per status (every status present, 0 when none)
+        from rooms.models import Equipment
+        eq_counts = dict(Equipment.objects.values_list('status').annotate(n=Count('id')).order_by())
+        equipment = {
+            'total':     sum(eq_counts.values()),
+            'by_status': {k: eq_counts.get(k, 0) for k, _ in Equipment.STATUS_CHOICES},
+            'statuses':  [{'value': k, 'label': lbl, 'count': eq_counts.get(k, 0)}
+                          for k, lbl in Equipment.STATUS_CHOICES],
+        }
+
         admin_data = {
             'role':     'admin',
             'greeting': _get_greeting(),
@@ -604,6 +614,7 @@ class DashboardView(APIView):
                 for s in best_services
             ],
             'staff_performance': staff_perf,
+            'equipment':         equipment,
             'chart_range':       chart_range,
             'revenue_chart':     revenue_chart,
         }

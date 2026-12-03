@@ -232,6 +232,49 @@ class PatientViewSet(viewsets.ModelViewSet):
             } for p in rows]
         return paginate(request, qs, serialize)
 
+    @action(detail=False, methods=['get'], url_path='birthdays',
+            permission_classes=[IsAuthenticated])
+    def birthdays(self, request):
+        """
+        GET /api/patients/birthdays/?month=11&page=1&page_size=20
+        Patients whose date of birth falls in `month` (1–12, default: this month in clinic time),
+        ordered by day of the month, then name. Same patient shape and same visibility as
+        GET /api/patients/ (therapists: only their own patients; ?search= / ?category= work too).
+        Each row also has `birthday` (this year's date) and `turning` (age on that birthday).
+        Pagination: ?page / ?page_size (max 100) → {count, page, page_size, total_pages, results};
+        without them a plain list.
+        """
+        from django.db.models.functions import ExtractDay
+        from utils.api_errors import validation_error
+        today = timezone.localdate()
+        raw = str(request.query_params.get('month', '') or '').strip()
+        if not raw:
+            month = today.month
+        elif raw.isdigit() and 1 <= int(raw) <= 12:
+            month = int(raw)
+        else:
+            return validation_error({'month': 'A month number from 1 to 12.'})
+
+        from .serializers import with_visit_stats
+        qs = (with_visit_stats(self.get_queryset().filter(dob__month=month))
+              .annotate(_dob_day=ExtractDay('dob')).order_by('_dob_day', 'name', 'id'))
+
+        def extra(rows, data):
+            for p, d in zip(rows, data):
+                try:
+                    bday = p.dob.replace(year=today.year)
+                except ValueError:                      # 29 Feb in a non-leap year → 28 Feb
+                    bday = p.dob.replace(year=today.year, day=28)
+                d['birthday'] = str(bday)
+                d['turning'] = today.year - p.dob.year
+            return data
+
+        page = self.paginate_queryset(qs)
+        if page is not None:
+            return self.get_paginated_response(extra(page, self.get_serializer(page, many=True).data))
+        rows = list(qs)
+        return Response(extra(rows, self.get_serializer(rows, many=True).data))
+
     @action(detail=False, methods=['get'], url_path='stats',
             permission_classes=[IsAuthenticated])
     def stats(self, request):
