@@ -127,7 +127,8 @@ class CreatePaymentIntentView(APIView):
     """
     POST /api/payments/create-intent/
     Body: { "appointment_id": 42 }
-    Returns client_secret for Flutter Stripe SDK
+    Returns client_secret + publishable_key for the Flutter Stripe SDK (both from the server's
+    Stripe account; publishable_key is null if STRIPE_PUBLISHABLE_KEY isn't set)
     """
     permission_classes = [IsAdminOrReception]
 
@@ -177,6 +178,9 @@ class CreatePaymentIntentView(APIView):
             Invoice._base_manager.filter(pk=invoice_id).update(stripe_payment_intent_id=intent.id)
             return Response({
                 'client_secret':     intent.client_secret,
+                # Same Stripe account as the secret key that created the intent: the app should init
+                # the Stripe SDK with this, so the key and client_secret can never be from different accounts.
+                'publishable_key':   os.environ.get('STRIPE_PUBLISHABLE_KEY', '') or None,
                 'payment_intent_id': intent.id,
                 'amount':            amount_cents,
                 'amount_display':    f"€{float(amount):.2f}",
