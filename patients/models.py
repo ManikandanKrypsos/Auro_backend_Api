@@ -169,3 +169,18 @@ class ConsentRecord(models.Model):
 
     def __str__(self):
         return f"{self.patient.name} — {self.title} ({self.status})"
+
+    @property
+    def has_file(self):
+        return bool((self.file_url or '').strip())
+
+    def save(self, *args, **kwargs):
+        # A consent with no file attached is never "signed", whatever the sign-off flags or the
+        # requested status say: it stays pending until a file exists. Enforced here so every writer
+        # (/api/documents/, /api/patients/<id>/consent/, appointment consent upload) gets it.
+        if self.type == 'consent' and self.status == 'signed' and not self.has_file:
+            self.status = 'pending'
+            self.signed_date = None
+            if kwargs.get('update_fields') is not None:
+                kwargs['update_fields'] = set(kwargs['update_fields']) | {'status', 'signed_date'}
+        super().save(*args, **kwargs)
