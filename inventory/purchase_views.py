@@ -259,7 +259,9 @@ class PurchaseOrderReceiveView(APIView):
         note = str(request.data.get('note', '') or '')
         results = []
         with transaction.atomic():
-            po = PurchaseOrder.objects.select_for_update().select_related('supplier').filter(pk=pk).first()
+            # No select_related('supplier') here: supplier is nullable (LEFT JOIN) and Postgres refuses
+            # FOR UPDATE on the nullable side of an outer join. po.supplier is loaded lazily below.
+            po = PurchaseOrder.objects.select_for_update().filter(pk=pk).first()
             if not po:
                 return Response({'error': 'Purchase order not found.'}, status=404)
             if po.status not in ('sent', 'partially_received'):
