@@ -14,6 +14,10 @@ POST   /api/documents/              multipart: patient_id, type, file (PDF / ima
                                     patient_signed?, therapist_signed?, signed_date?
 GET    /api/documents/<id>/
 PATCH  /api/documents/<id>/         any of the POST fields (a new file replaces the old one)
+
+An appointment has at most one consent document (the one created pending at booking): POST/PATCH
+that would give it a second one is a 400 on appointment_id naming the existing id.
+GET /api/documents/?appointment_id=<id>&type=consent returns it.
 DELETE /api/documents/<id>/
 
 Who: admin + reception — everything. Therapists — read only, and only for patients they can open
@@ -160,6 +164,13 @@ def _apply(doc, request, errors, creating):
         doc.signed_date = None
         if creating and upload is None and not doc.file_url:
             errors['file'] = 'Attach a file (or file_url) — only consents can be created without one.'
+    # One consent per appointment: it is what the appointment's consent fields mirror.
+    if doc.type == 'consent' and doc.appointment_id and 'appointment_id' not in errors:
+        other = (ConsentRecord._base_manager.filter(appointment_id=doc.appointment_id, type='consent')
+                 .exclude(pk=doc.pk).values_list('id', flat=True).first())
+        if other:
+            errors['appointment_id'] = (f'This appointment already has a consent document (id {other}). '
+                                        f'Update that one instead.')
     if not errors and not doc.title:
         doc.title = (upload.name if upload is not None else doc.file_name) or TYPES.get(doc.type, 'Document')
         doc.title = doc.title[:150]

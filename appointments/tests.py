@@ -130,6 +130,42 @@ class AppointmentConsentUnifiedTests(APITestCase):
         self.client.force_authenticate(self.other_therapist)
         self.assertEqual(self.client.get(self.url).status_code, 404)
 
+    def test_documents_flow_for_appointment(self):
+        # the app's flow: find the appointment's consent via /api/documents/, upload, mark signed
+        r = self.client.get(f'/api/documents/?appointment_id={self.appt.id}&type=consent')
+        self.assertEqual([d['id'] for d in r.data], [self.placeholder.id])
+        f = SimpleUploadedFile('c.pdf', PDF, content_type='application/pdf')
+        r = self.client.patch(f'/api/documents/{self.placeholder.id}/', {'file': f}, format='multipart')
+        self.assertEqual((r.status_code, r.data['status']), (200, 'pending'))
+        r = self.client.patch(f'/api/documents/{self.placeholder.id}/', {'status': 'signed'}, format='json')
+        self.assertEqual(r.data['status'], 'signed')
+        self.appt.refresh_from_db()
+        self.assertEqual(self.appt.consent_status, 'signed')
+
+    def test_documents_post_creates_when_none(self):
+        self.placeholder.delete()
+        f = SimpleUploadedFile('c.pdf', PDF, content_type='application/pdf')
+        r = self.client.post('/api/documents/', {'file': f, 'type': 'consent', 'patient_id': self.patient.id,
+                                                 'appointment_id': self.appt.id}, format='multipart')
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(r.data['appointment_id'], self.appt.id)
+        self.appt.refresh_from_db()
+        self.assertTrue(self.appt.consent_form_url)
+
+    def test_second_consent_for_appointment_rejected(self):
+        r = self.client.post('/api/documents/', {'type': 'consent', 'patient_id': self.patient.id,
+                                                 'appointment_id': self.appt.id}, format='json')
+        self.assertEqual(r.status_code, 400)
+        self.assertIn(str(self.placeholder.id), str(r.data))
+        other = ConsentRecord.objects.create(patient=self.patient, title='loose', status='pending')
+        r = self.client.patch(f'/api/documents/{other.id}/', {'appointment_id': self.appt.id}, format='json')
+        self.assertEqual(r.status_code, 400)
+        # non-consent documents can still be attached to the appointment
+        f = SimpleUploadedFile('lab.pdf', PDF, content_type='application/pdf')
+        r = self.client.post('/api/documents/', {'file': f, 'type': 'lab_result', 'patient_id': self.patient.id,
+                                                 'appointment_id': self.appt.id}, format='multipart')
+        self.assertEqual(r.status_code, 201, r.data)
+
     def test_bad_status(self):
         r = self.client.patch(self.url, {'status': 'done'}, format='json')
         self.assertEqual(r.status_code, 400)
