@@ -144,7 +144,8 @@ class PurchaseOrder(models.Model):
         ('received', 'Received'), ('cancelled', 'Cancelled'),
     )
     number        = models.CharField(max_length=20)
-    supplier      = models.ForeignKey(Supplier, on_delete=models.PROTECT, related_name='purchase_orders')
+    supplier      = models.ForeignKey(Supplier, on_delete=models.PROTECT, null=True, blank=True,
+                                      related_name='purchase_orders')   # optional: stock corrections, one-off receipts
     status        = models.CharField(max_length=20, choices=STATUS_CHOICES, default='draft', db_index=True)
     expected_date = models.DateField(null=True, blank=True)
     notes         = models.TextField(blank=True)

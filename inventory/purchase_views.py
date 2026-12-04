@@ -34,7 +34,7 @@ def serialize_po(po, with_lines=True):
         'id':               po.id,
         'number':           po.number,
         'supplier_id':      po.supplier_id,
-        'supplier_name':    po.supplier.name,
+        'supplier_name':    po.supplier.name if po.supplier_id else None,
         'status':           po.status,
         'status_label':     po.get_status_display(),
         'expected_date':    po.expected_date,
@@ -105,6 +105,9 @@ def _replace_lines(po, lines):
 
 
 def _supplier(value):
+    """Optional: missing / null / "" means no supplier. An id that isn't an active supplier is a 400."""
+    if value in (None, '') or str(value).strip().lower() in ('', 'null', 'none'):
+        return None
     s = Supplier.objects.filter(pk=value, is_active=True).first() if str(value or '').isdigit() else None
     if not s:
         raise ValidationError({'supplier_id': 'Active supplier not found.'})
@@ -119,10 +122,12 @@ class PurchaseOrderListView(APIView):
     """
     GET  /api/purchase-orders/?status=sent&supplier_id=3&search=PO-10&date_from=2026-01-01&date_to=2026-12-31&page=1&page_size=20
          status can be a comma list, e.g. status=sent,partially_received (open orders)
+         supplier_id=none lists orders with no supplier
          date_from / date_to filter by the order's creation date (both days included)
     POST /api/purchase-orders/
-         {supplier_id, expected_date?, notes?, lines: [{inventory_item_id, quantity_ordered, unit_cost?}]}
-         Creates a draft. unit_cost defaults to the item's cost_per_unit.
+         {supplier_id?, expected_date?, notes?, lines: [{inventory_item_id, quantity_ordered, unit_cost?}]}
+         Creates a draft. supplier_id is optional (omit or null = no supplier; supplier_id/supplier_name
+         come back null). unit_cost defaults to the item's cost_per_unit.
     """
     permission_classes = [IsAdmin]
 
@@ -133,6 +138,8 @@ class PurchaseOrderListView(APIView):
             qs = qs.filter(status__in=[s.strip() for s in p['status'].split(',') if s.strip()])
         if str(p.get('supplier_id', '')).isdigit():
             qs = qs.filter(supplier_id=int(p['supplier_id']))
+        elif str(p.get('supplier_id', '')).lower() == 'none':
+            qs = qs.filter(supplier__isnull=True)
         if p.get('search'):
             qs = qs.filter(Q(number__icontains=p['search']) | Q(supplier__name__icontains=p['search']))
         import datetime as dt
@@ -183,7 +190,8 @@ class PurchaseOrderDetailView(APIView):
     GET   /api/purchase-orders/<id>/
     PATCH /api/purchase-orders/<id>/
           {expected_date?, notes?}                 — any open order
-          {supplier_id?, lines?}                   — drafts only (lines are replaced as a whole)
+          {supplier_id?, lines?}                   — drafts only (lines are replaced as a whole;
+                                                     supplier_id null removes the supplier)
           {status: "sent" | "cancelled"}           — draft→sent, draft/sent/partially_received→cancelled
           Receiving changes the status automatically (see /receive/).
     """
