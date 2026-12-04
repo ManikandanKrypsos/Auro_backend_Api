@@ -689,66 +689,131 @@ class AppointmentConfirmView(APIView):
 
 class AppointmentConsentView(APIView):
     """
-    PATCH /api/appointments/<id>/consent/
-    Send as multipart/form-data to upload PDF from phone.
+    The appointment's consent IS the patient's consent document linked to it (the same record
+    /api/documents/ shows, type "consent", appointment_id = this appointment). Created pending at
+    booking; created here if missing. Appointment.consent_status / consent_form_url mirror it.
 
-    Fields:
-    - consent_status: signed | pending
-    - consent_file:   PDF file upload from phone (multipart)
-    - consent_form_url: URL string (if not uploading file)
+    GET   /api/appointments/<id>/consent/
+    PATCH /api/appointments/<id>/consent/      JSON or multipart/form-data, every field optional:
+        file (or consent_file)              PDF / image, max 10 MB — replaces the current file
+        file_url (or consent_form_url)      instead of a file
+        patient_signed, therapist_signed    true / false
+        status (or consent_status)          pending | signed — "signed" only sticks once a file exists
+        signed_date                         YYYY-MM-DD (defaults to today when signed)
+    Uploading a file no longer signs the consent by itself.
+
+    Response (both): the document as /api/documents/<id>/ returns it, plus
+        consent_status, consent_form_url (the appointment's mirrored fields) and message (PATCH).
+    "id" is null when the appointment has no consent document yet.
+    Who: admin / reception; therapists may GET consents of their own appointments.
     """
-    permission_classes = [IsAdminOrReception]
+    permission_classes = [IsAuthenticated]
+
+    def _appointment(self, request, pk):
+        return Appointment.objects.select_related('patient', 'treatment').filter(pk=pk).first()
+
+    def _payload(self, appt, rec):
+        from patients.document_views import serialize
+        if rec is not None:
+            data = serialize(rec)
+        else:
+            p = appt.patient
+            data = {
+                'id': None, 'type': 'consent', 'type_label': 'Consent form', 'title': None, 'notes': '',
+                'file_name': '', 'file_url': None, 'status': 'pending', 'status_label': 'Pending',
+                'needs_signature': True, 'patient_signed': False, 'therapist_signed': False,
+                'signed_date': None, 'appointment_id': appt.id,
+                'patient_id': p.patient_id if p else None, 'patient_db_id': p.id if p else None,
+                'patient_name': p.name if p else None, 'patient_phone': p.phone if p else None,
+                'uploaded_by': None, 'created_at': None, 'updated_at': None,
+            }
+        appt.refresh_from_db(fields=['consent_status', 'consent_form_url'])
+        data['consent_status'] = appt.consent_status
+        data['consent_form_url'] = appt.consent_form_url or None
+        return data
+
+    def get(self, request, pk):
+        from patients.models import appointment_consent_record
+        role = getattr(request.user, 'role', '')
+        appt = self._appointment(request, pk)
+        if not appt or (role == 'therapist' and appt.staff_id != request.user.id) \
+                or role not in ('admin', 'reception', 'therapist'):
+            return Response({'error': 'Appointment not found.'}, status=404)
+        return Response(self._payload(appt, appointment_consent_record(appt.id)))
 
     def patch(self, request, pk):
-        try:
-            appt = Appointment.objects.get(pk=pk)
-        except Appointment.DoesNotExist:
+        import time
+        from django.db import transaction
+        from rest_framework.exceptions import ValidationError
+        from patients.document_views import _bool
+        from patients.models import ConsentRecord, appointment_consent_record
+        from utils import storage
+        from utils.upload_security import checked_ext, random_token
+
+        if getattr(request.user, 'role', '') not in ('admin', 'reception'):
+            return Response({'error': 'Only admin or reception can change consent.'}, status=403)
+        appt = self._appointment(request, pk)
+        if not appt:
             return Response({'error': 'Appointment not found.'}, status=404)
+        if not appt.patient_id:
+            return Response({'error': 'This appointment has no patient.'}, status=400)
 
-        status = request.data.get('consent_status')
-        url    = request.data.get('consent_form_url', '')
+        d = request.data
+        errors = {}
+        status = d.get('status', d.get('consent_status'))
+        if status not in (None, '') and status not in ('pending', 'signed'):
+            errors['status'] = 'Use pending or signed.'
+        upload = request.FILES.get('file') or request.FILES.get('consent_file')
+        if upload is not None:
+            try:
+                ext = checked_ext(upload, 'document', '.pdf')
+            except ValidationError as e:
+                detail = e.detail.get('file') if isinstance(e.detail, dict) else e.detail
+                errors['file'] = str(detail[0] if isinstance(detail, list) else detail)
+        signed_date = None
+        if d.get('signed_date') not in (None, '', 'null'):
+            signed_date = parse_date(str(d['signed_date']))
+            if not signed_date:
+                errors['signed_date'] = 'Use YYYY-MM-DD.'
+        if errors:
+            return Response(errors, status=400)
 
-        if status and status not in ['pending', 'signed']:
-            return Response({'error': 'consent_status must be pending or signed.'}, status=400)
-
-        if status:
-            appt.consent_status = status
-
-        # Handle PDF file upload from phone
-        consent_file = request.FILES.get('consent_file')
-        if consent_file:
-            import time
-            from utils import storage
-            from utils.upload_security import checked_ext, random_token
-            ext      = checked_ext(consent_file, 'document', '.pdf')
-            filename = f"consent_{appt.id}_{int(time.time())}_{random_token()}{ext}"
-            appt.consent_form_url = storage.store(consent_file, 'consent_forms', filename, request)
-        elif url:
-            appt.consent_form_url = url
-
-        appt.save()
-
-        # Auto-create a ConsentRecord on the patient so it shows in patient consent tab
-        if appt.consent_status == 'signed' and appt.consent_form_url:
-            from patients.models import ConsentRecord
-            ConsentRecord.objects.get_or_create(
-                patient=appt.patient,
-                file_url=appt.consent_form_url,
-                defaults={
-                    'title':            f"Consent — {appt.treatment.name if appt.treatment else 'Treatment'}",
-                    'file_name':        f"consent_{appt.id}.pdf",
-                    'status':           'signed',
-                    'patient_signed':   True,
-                    'therapist_signed': False,
-                    'signed_date':      appt.date_time.date() if appt.date_time else None,
-                }
-            )
-
-        return Response({
-            'message':          'Consent updated.',
-            'consent_status':   appt.consent_status,
-            'consent_form_url': appt.consent_form_url,
-        })
+        old_file = None
+        with transaction.atomic():
+            rec = appointment_consent_record(appt.id)
+            if rec is None:
+                rec = ConsentRecord(
+                    patient=appt.patient, appointment=appt, type='consent', status='pending',
+                    title=f"Consent — {appt.treatment.name if appt.treatment else 'Treatment'}"[:150],
+                    uploaded_by=request.user,
+                )
+            if upload is not None:
+                old_file = rec.file_url
+                rec.file_url = storage.store(upload, 'consent_forms',
+                                             f'consent_{appt.id}_{int(time.time())}_{random_token()}{ext}', request)
+                rec.file_name = (upload.name or f'consent_{appt.id}{ext}')[:255]
+            else:
+                for key in ('file_url', 'consent_form_url'):
+                    if key in d:
+                        rec.file_url = str(d.get(key) or '').strip()
+                        break
+            for f in ('patient_signed', 'therapist_signed'):
+                if f in d:
+                    setattr(rec, f, _bool(d.get(f)))
+            if status:
+                rec.status = status
+            if 'signed_date' in d:
+                rec.signed_date = signed_date
+            if rec.status == 'signed' and not rec.signed_date:
+                rec.signed_date = timezone.localdate()
+            if rec.status == 'pending' and 'signed_date' not in d:
+                rec.signed_date = None
+            rec.save()          # no file → stays pending; also updates the appointment's mirror fields
+        if old_file and old_file != rec.file_url and not ConsentRecord._base_manager.filter(file_url=old_file).exists():
+            storage.delete(old_file)
+        data = self._payload(appt, rec)
+        data['message'] = 'Consent updated.'
+        return Response(data)
 
 
 class AvailableSlotsView(APIView):

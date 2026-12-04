@@ -63,7 +63,7 @@ class Appointment(models.Model):
 
     # Consent
     consent_status  = models.CharField(max_length=20, choices=CONSENT_STATUS_CHOICES, default='pending')
-    consent_form_url = models.URLField(blank=True)
+    consent_form_url = models.URLField(max_length=500, blank=True)   # mirror of the appointment's consent document
 
     # Payment
     payment_amount  = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)

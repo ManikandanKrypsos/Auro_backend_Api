@@ -133,6 +133,10 @@ class ConsentRecord(models.Model):
     letters, lab results and other files (see GET /api/documents/). Signing (status pending/signed,
     patient_signed, therapist_signed, signed_date) only applies to consents — other types are
     'not_required'.
+
+    A consent linked to an appointment is THE consent for that appointment: PATCH
+    /api/appointments/<id>/consent/ edits it, and Appointment.consent_status / consent_form_url are
+    kept as a read-only mirror of it (see sync_appointment_consent).
     """
     objects = TenantManager.via('patient__clinic_id')()   # scoped to the current clinic via its parent
 
@@ -183,4 +187,45 @@ class ConsentRecord(models.Model):
             self.signed_date = None
             if kwargs.get('update_fields') is not None:
                 kwargs['update_fields'] = set(kwargs['update_fields']) | {'status', 'signed_date'}
+        old_appointment_id = None
+        if self.pk:
+            old_appointment_id = (ConsentRecord._base_manager.filter(pk=self.pk)
+                                  .values_list('appointment_id', flat=True).first())
         super().save(*args, **kwargs)
+        # The appointment's consent_status / consent_form_url mirror its consent document.
+        for appointment_id in {old_appointment_id, self.appointment_id} - {None}:
+            sync_appointment_consent(appointment_id)
+
+
+def appointment_consent_record(appointment_id):
+    """
+    The consent document for an appointment: the one the appointment consent endpoint edits and the
+    appointment's consent fields mirror. Signed with a file first, then any with a file, then newest.
+    """
+    from django.db.models import Case, IntegerField, Q, Value, When
+    has_file = Q(file_url__gt='')
+    return (ConsentRecord._base_manager.filter(appointment_id=appointment_id, type='consent')
+            .annotate(_rank=Case(When(has_file & Q(status='signed'), then=Value(0)),
+                                 When(has_file, then=Value(1)), default=Value(2),
+                                 output_field=IntegerField()))
+            .order_by('_rank', '-created_at', '-id').first())
+
+
+def sync_appointment_consent(appointment_id):
+    """Copy the appointment's consent document state onto Appointment.consent_status / consent_form_url."""
+    from django.apps import apps
+    Appointment = apps.get_model('appointments', 'Appointment')
+    rec = appointment_consent_record(appointment_id)
+    status = 'signed' if rec is not None and rec.status == 'signed' else 'pending'
+    url = (rec.file_url or '') if rec is not None else ''
+    if len(url) > 500:          # Appointment.consent_form_url max_length; the document keeps the full URL
+        url = ''
+    Appointment._base_manager.filter(pk=appointment_id).update(consent_status=status, consent_form_url=url)
+
+
+def _consent_deleted(sender, instance, **kwargs):
+    if instance.type == 'consent' and instance.appointment_id:
+        sync_appointment_consent(instance.appointment_id)
+
+
+models.signals.post_delete.connect(_consent_deleted, sender=ConsentRecord, dispatch_uid='consent-appointment-sync')
