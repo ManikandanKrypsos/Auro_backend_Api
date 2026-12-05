@@ -10,7 +10,7 @@ from packages.models import PlannedSession, TreatmentCourse
 from patients.models import Patient
 from tenants.models import Clinic
 from treatments.models import Treatment
-from .models import User
+from .models import StaffLeave, User
 
 PW = 'Unused-test-pw-123'
 
@@ -138,3 +138,77 @@ class StaffDeactivationTests(APITestCase):
         other_day = day + datetime.timedelta(days=1)
         r = self.client.get(f'/api/schedule/day/?date={other_day}')
         self.assertNotIn(self.therapist.id, {c['staff_id'] for c in r.data['staff']})
+
+
+class LeaveConflictPreflightTests(APITestCase):
+    def setUp(self):
+        self.clinic = Clinic.objects.create(name='Leave clinic', status='active',
+                                            trial_end=timezone.now() + datetime.timedelta(days=30))
+        mk = lambda name, role: User.objects.create_user(username=name, email=f'{name}@example.test', password=PW,
+                                                         role=role, clinic=self.clinic)
+        self.admin = mk('lboss', 'admin')
+        self.therapist = mk('lena', 'therapist')
+        patient = Patient.objects.create(name='Pat', phone='1', clinic=self.clinic)
+        treatment = Treatment.objects.create(name='Peel', duration=30, clinic=self.clinic)
+        self.day = timezone.localdate() + datetime.timedelta(days=10)
+        when = timezone.make_aware(datetime.datetime.combine(self.day, datetime.time(11, 0)))
+        self.appt = Appointment.objects.create(patient=patient, staff=self.therapist, treatment=treatment,
+                                               date_time=when, status='upcoming', clinic=self.clinic)
+        self.client.force_authenticate(self.admin)
+        self.url = f'/api/users/staff/{self.therapist.id}/leaves/'
+
+    def test_create_no_conflict_commits_in_one_call(self):
+        free = self.day + datetime.timedelta(days=5)
+        r = self.client.post(self.url, {'from_date': str(free), 'to_date': str(free)}, format='json')
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertFalse(r.data['needs_confirmation'])
+        self.assertEqual(r.data['status'], 'approved')
+
+    def test_create_with_conflict_needs_confirmation(self):
+        body = {'from_date': str(self.day), 'to_date': str(self.day)}
+        r = self.client.post(self.url, body, format='json')
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertTrue(r.data['needs_confirmation'])
+        self.assertEqual([a['appointment_id'] for a in r.data['appointments_during_leave']], [self.appt.id])
+        self.assertIsNone(r.data['leave'])
+        self.assertFalse(StaffLeave.objects.exists())
+
+        r = self.client.post(self.url, {**body, 'confirm_despite_conflicts': True}, format='json')
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertFalse(r.data['needs_confirmation'])
+        self.assertEqual(len(r.data['appointments_during_leave']), 1)
+        self.assertEqual(StaffLeave.objects.count(), 1)
+        self.assertEqual(self.client.post(self.url, {**body, 'confirm_despite_conflicts': 'maybe'},
+                                          format='json').status_code, 400)
+
+    def test_pending_create_is_not_gated(self):
+        r = self.client.post(self.url, {'from_date': str(self.day), 'to_date': str(self.day), 'status': 'pending'},
+                             format='json')
+        self.assertEqual(r.status_code, 201, r.data)
+
+    def test_approve_and_date_move_are_gated(self):
+        leave = StaffLeave.objects.create(staff=self.therapist, from_date=self.day, to_date=self.day,
+                                          status='pending', created_by=self.therapist)
+        url = f'{self.url}{leave.id}/'
+        r = self.client.patch(url, {'status': 'approved'}, format='json')
+        self.assertTrue(r.data['needs_confirmation'], r.data)
+        self.assertEqual(r.data['leave']['status'], 'pending')
+        leave.refresh_from_db()
+        self.assertEqual(leave.status, 'pending')
+
+        r = self.client.patch(url, {'status': 'approved', 'confirm_despite_conflicts': 'true'}, format='json')
+        self.assertEqual((r.status_code, r.data['status'], r.data['needs_confirmation']), (200, 'approved', False))
+
+        # editing only the reason of an approved leave isn't held up
+        r = self.client.patch(url, {'reason': 'Family'}, format='json')
+        self.assertFalse(r.data['needs_confirmation'], r.data)
+
+        # moving it away, then back onto the appointment
+        away = self.day + datetime.timedelta(days=3)
+        r = self.client.patch(url, {'from_date': str(away), 'to_date': str(away)}, format='json')
+        self.assertFalse(r.data['needs_confirmation'], r.data)
+        r = self.client.patch(url, {'from_date': str(self.day)}, format='json')
+        self.assertTrue(r.data['needs_confirmation'], r.data)
+        self.assertEqual(r.data['leave']['from_date'], str(away))
+        leave.refresh_from_db()
+        self.assertEqual(leave.from_date, away)

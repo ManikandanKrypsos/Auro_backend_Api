@@ -1243,11 +1243,44 @@ def _appointments_during(leave):
              'patient_name': a.patient.name if a.patient else None, 'status': a.status} for a in rows]
 
 
-def _leave_response(leave, status_code=200):
+def _leave_response(leave, status_code=200, gated=False):
     data = LeaveSerializer(leave).data
     if leave.status == 'approved':
         data['appointments_during_leave'] = _appointments_during(leave)
+    if gated:
+        data['needs_confirmation'] = False
     return Response(data, status=status_code)
+
+
+def _confirm_flag(request):
+    """confirm_despite_conflicts: (bool, error_response). Missing → False."""
+    raw = request.data.get('confirm_despite_conflicts', False)
+    flag = raw if isinstance(raw, bool) else {'true': True, '1': True, 'false': False, '0': False, '': False}.get(
+        str(raw).strip().lower())
+    if flag is None:
+        return None, Response({'confirm_despite_conflicts': 'Use true or false.'}, status=400)
+    return flag, None
+
+
+def _conflict_gate(candidate, confirmed, current=None):
+    """
+    Before committing a leave that will be approved: if it covers booked appointments and the caller
+    hasn't sent confirm_despite_conflicts=true, return the warning instead (nothing is saved).
+    candidate is an unsaved StaffLeave holding the would-be staff / dates.
+    current is the leave as it is stored now (PATCH), shown unchanged in the warning.
+    """
+    if confirmed:
+        return None
+    conflicts = _appointments_during(candidate)
+    if not conflicts:
+        return None
+    return Response({
+        'needs_confirmation':        True,
+        'message':                   f'{len(conflicts)} booked appointment(s) fall inside this leave. '
+                                     'Send again with confirm_despite_conflicts: true to go ahead.',
+        'appointments_during_leave': conflicts,
+        'leave':                     LeaveSerializer(current).data if current is not None else None,
+    }, status=200)
 
 
 def _apply_review(leave, new_status, user, note=None):
@@ -1270,6 +1303,9 @@ class LeaveListView(APIView):
          admin     → approved straight away (or send "status": "pending" | "rejected")
          therapist → own staff_id only, always created as "pending" for an admin to review
     Only approved leave blocks the schedule / booking.
+    Pre-flight: if the leave would be approved and covers booked appointments, nothing is saved unless
+    "confirm_despite_conflicts": true is sent; the reply is 200 {needs_confirmation: true,
+    appointments_during_leave: [...], leave: null}. Successful saves carry needs_confirmation: false.
     """
     permission_classes = [IsClinicStaff]
 
@@ -1296,12 +1332,19 @@ class LeaveListView(APIView):
             new_status = request.data.get('status') or 'approved'
             if new_status not in LEAVE_STATUSES:
                 return Response({'status': 'Use pending, approved or rejected.'}, status=400)
+        confirmed, error = _confirm_flag(request)
+        if error:
+            return error
         d = serializer.validated_data
         if new_status != 'rejected':
             overlap = _overlap_error(staff, d['from_date'], d['to_date'])
             if overlap:
                 return overlap
         leave = StaffLeave(staff=staff, created_by=request.user, **d)
+        if new_status == 'approved':
+            gate = _conflict_gate(leave, confirmed)
+            if gate:
+                return gate
         _apply_review(leave, new_status, request.user, request.data.get('review_note') if is_admin else None)
         leave.save()
         from notifications import service as notify
@@ -1309,7 +1352,7 @@ class LeaveListView(APIView):
             notify.leave_requested(leave, request.user)
         elif is_admin:
             notify.leave_reviewed(leave, request.user, added=True)
-        return _leave_response(leave, 201)
+        return _leave_response(leave, 201, gated=True)
 
 
 class LeaveReviewListView(APIView):
@@ -1344,6 +1387,9 @@ class LeaveDetailView(APIView):
            admin:     any of from_date, to_date, reason, and "status": "approved" | "rejected" | "pending",
                       "review_note": "…" (optional, shown to the therapist)
            therapist: own *pending* request only (from_date, to_date, reason). Can't change status.
+           Approving, or moving an approved leave's dates, is held back the same way as POST when it
+           covers booked appointments (needs_confirmation, leave = the stored record, unchanged)
+           unless "confirm_despite_conflicts": true is sent.
     DELETE /api/users/staff/<staff_id>/leaves/<id>/
            admin: any · therapist: withdraw own pending request
     """
@@ -1393,6 +1439,17 @@ class LeaveDetailView(APIView):
             overlap = _overlap_error(entry.staff, from_date, to_date, exclude_pk=entry.pk)
             if overlap:
                 return overlap
+        confirmed, error = _confirm_flag(request)
+        if error:
+            return error
+        # Gate only when this change newly approves the leave or moves an approved leave's dates;
+        # editing just the reason / note of an approved leave isn't held up.
+        dates_changed = (from_date, to_date) != (entry.from_date, entry.to_date)
+        if new_status == 'approved' and (entry.status != 'approved' or dates_changed):
+            gate = _conflict_gate(StaffLeave(staff=entry.staff, from_date=from_date, to_date=to_date),
+                                  confirmed, current=entry)
+            if gate:
+                return gate
         for field, value in d.items():
             setattr(entry, field, value)
         status_before = entry.status
@@ -1404,7 +1461,7 @@ class LeaveDetailView(APIView):
         if entry.status != status_before:
             from notifications import service as notify
             notify.leave_reviewed(entry, request.user)
-        return _leave_response(entry)
+        return _leave_response(entry, gated=True)
 
     def put(self, request, staff_id, pk):
         return self._update(request, staff_id, pk)
