@@ -6,12 +6,15 @@ One day, every therapist and every room, for the calendar booking grid.
 Therapist callers always get only their own column (any staff_id is ignored), and room columns show
 other therapists' bookings only as anonymous "Booked" ranges (no patient, treatment or therapist).
 blocked_ranges types:
-  closed  — outside clinic / staff hours, clinic closed, staff on leave or not scheduled
+  closed  — outside clinic / staff hours, clinic closed, staff on leave or not scheduled, or deactivated
   break   — staff break
   booked  — an existing (non-cancelled) appointment
 Room bookings include every therapist's appointments in that room.
+Deactivated therapists appear only on days they still have appointments (is_active false,
+unavailable_reason "staff_inactive"), so those appointments stay visible for reassigning.
 """
 import datetime
+from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_date
 from rest_framework.views import APIView
@@ -71,7 +74,14 @@ class DayScheduleView(APIView):
 
         # ── Staff data (one query each) ───────────────────────────────────────
         is_therapist = getattr(request.user, 'role', '') == 'therapist'
-        therapists = User.objects.filter(role='therapist', is_active=True).order_by('username', 'id')
+        # Active therapists, plus deactivated ones who still have appointments this day (shown as
+        # unavailable, so reception can see what needs reassigning).
+        day_start = timezone.make_aware(datetime.datetime.combine(day, datetime.time.min))
+        staff_with_appts = (Appointment.objects
+                            .filter(date_time__gte=day_start, date_time__lt=day_start + datetime.timedelta(days=1))
+                            .exclude(status='cancelled').values('staff_id'))
+        therapists = (User.objects.filter(role='therapist')
+                      .filter(Q(is_active=True) | Q(pk__in=staff_with_appts)).order_by('username', 'id'))
         if is_therapist:
             therapists = therapists.filter(pk=request.user.pk)
         else:
@@ -124,7 +134,9 @@ class DayScheduleView(APIView):
         for t in therapists:
             h = hours.get(t.id)
             reason = None
-            if clinic_closed:
+            if not t.is_active:
+                reason, label = 'staff_inactive', 'Deactivated'
+            elif clinic_closed:
                 reason, label = 'clinic_closed', closed_label
             elif t.id in on_leave:
                 reason, label = 'staff_on_leave', 'On leave'
@@ -175,6 +187,7 @@ class DayScheduleView(APIView):
                 'name':               _staff_name(t),
                 'role':               t.specialist_area or 'Therapist',
                 'profile_image':      t.profile_image or None,
+                'is_active':          t.is_active,
                 'is_available':       reason is None,
                 'unavailable_reason': reason,
                 'effective_window':   window,

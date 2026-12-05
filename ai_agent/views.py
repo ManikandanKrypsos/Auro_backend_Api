@@ -611,7 +611,7 @@ def _execute_action(action_line, token):
                         if m: body[key] = m.group(1)
 
                 patient   = Patient.objects.get(id=body['patient_id'])
-                staff     = StaffUser.objects.get(id=body['staff_id'])
+                staff     = StaffUser.objects.get(id=body['staff_id'], is_active=True)
                 treatment = Treatment.objects.get(id=body['treatment_id'])
                 room      = Room.objects.get(id=body['room_id'])
                 plan      = PricePlan.objects.get(id=body['price_plan_id'])

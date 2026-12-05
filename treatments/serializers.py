@@ -67,7 +67,7 @@ class TreatmentSerializer(serializers.ModelSerializer):
                 'staff_email':   s.email,
                 'profile_image': s.profile_image or None,
             }
-            for s in obj.staff.all()
+            for s in obj.staff.all() if s.is_active      # deactivated staff aren't offered
         ]
 
     def get_rooms_detail(self, obj):
@@ -149,9 +149,12 @@ class TreatmentWriteSerializer(serializers.Serializer):
         return value
 
     def validate_staff_ids(self, value):
-        existing = User.objects.filter(id__in=value, role__in=['therapist', 'reception'])
-        if existing.count() != len(value):
+        existing = list(User.objects.filter(id__in=value, role__in=['therapist', 'reception']))
+        if len(existing) != len(set(value)):
             raise serializers.ValidationError("One or more staff IDs are invalid.")
+        already = set(self.instance.staff.values_list('id', flat=True)) if self.instance is not None else set()
+        if any(not s.is_active and s.id not in already for s in existing):
+            raise serializers.ValidationError("One or more staff members are deactivated.")
         return value
 
     def _save(self, instance, validated_data):

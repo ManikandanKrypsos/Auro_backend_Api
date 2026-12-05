@@ -316,8 +316,13 @@ class AppointmentWriteSerializer(serializers.Serializer):
         return value
 
     def validate_staff_id(self, value):
-        if not User.objects.filter(id=value, role__in=['therapist','reception']).exists():
+        staff = User.objects.filter(id=value, role__in=['therapist','reception']).first()
+        if staff is None:
             raise serializers.ValidationError("Staff not found.")
+        # A deactivated person can't be given new appointments; an existing appointment that already
+        # has them can still be edited / completed.
+        if not staff.is_active and not (self.instance is not None and self.instance.staff_id == staff.id):
+            raise serializers.ValidationError("This staff member is deactivated. Choose another.")
         return value
 
     def validate_treatment_id(self, value):

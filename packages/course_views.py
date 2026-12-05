@@ -85,7 +85,8 @@ def _appointment(course, value, errors, field='appointment_id'):
     return a
 
 
-def _staff(value, errors):
+def _staff(value, errors, current_id=None):
+    """current_id: the staff already on the record, kept even if deactivated since."""
     from users.models import User
     if value in (None, ''):
         return None
@@ -93,6 +94,8 @@ def _staff(value, errors):
         if str(value).isdigit() else None
     if s is None:
         errors['staff_id'] = 'Staff member not found.'
+    elif not s.is_active and s.id != current_id:
+        errors['staff_id'] = 'This staff member is deactivated. Choose another.'
     return s
 
 
@@ -394,7 +397,7 @@ def _apply_plan(p, course, data, errors, creating):
             errors['planned_time'] = 'Use HH:MM.'
         p.planned_time = t
     if 'staff_id' in data:
-        p.staff = _staff(data.get('staff_id'), errors)
+        p.staff = _staff(data.get('staff_id'), errors, current_id=p.staff_id)
     if 'notes' in data:
         p.notes = str(data.get('notes') or '')
     if 'session_number' in data and data.get('session_number') not in (None, ''):

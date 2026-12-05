@@ -310,18 +310,22 @@ class UserListView(APIView):
     GET /api/users/staff/?role=reception
     GET /api/users/staff/?search=john
     GET /api/users/staff/?page=1&page_size=20   optional pagination (max 100) → {count, page, page_size, total_pages, results}
-    Excludes admin — only active reception and therapist
+    GET /api/users/staff/?status=active (default) | inactive | all
+    Excludes admin. Active staff only by default, so pickers never offer a deactivated person;
+    the staff management screen asks for status=all (each row has is_active).
     """
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
         role   = request.query_params.get('role', '').strip().lower()
         search = request.query_params.get('search', '').strip()
+        status = request.query_params.get('status', 'active').strip().lower() or 'active'
+        if status not in ('active', 'inactive', 'all'):
+            return Response({'status': 'Use active, inactive or all.'}, status=400)
 
-        users = User.objects.filter(
-            role__in=['reception', 'therapist'],
-            is_active=True
-        )
+        users = User.objects.filter(role__in=['reception', 'therapist'])
+        if status != 'all':
+            users = users.filter(is_active=(status == 'active'))
 
         if role in ['reception', 'therapist']:
             users = users.filter(role=role)
@@ -592,7 +596,88 @@ def _format_staff(user, request=None):
         'years_of_experience':  user.years_of_experience,
         'rating':               0,
         'clients':              clients_count,
+        'is_active':            user.is_active,
     }
+
+
+def _upcoming_work(user):
+    """
+    What is still assigned to a staff member: future upcoming appointments, appointments in session
+    right now (these can still be completed normally), and planned course sessions not booked yet.
+    Nothing is cancelled or reassigned here — reception decides per appointment.
+    """
+    from appointments.models import Appointment
+    from packages.models import PlannedSession
+    now = timezone.now()
+    appts = list(Appointment.objects.filter(staff=user)
+                 .filter(Q(status='upcoming', date_time__gte=now) | Q(status='in_session'))
+                 .select_related('patient', 'treatment').order_by('date_time', 'id'))
+    sessions = list(PlannedSession.objects
+                    .filter(staff=user, appointment__isnull=True, planned_date__gte=timezone.localdate(),
+                            course__status='active')
+                    .select_related('course__patient', 'course__treatment').order_by('planned_date', 'planned_time', 'id'))
+
+    def appt(a):
+        local = timezone.localtime(a.date_time) if a.date_time else None
+        return {'appointment_id': a.id, 'status': a.status,
+                'date': str(local.date()) if local else None, 'time': local.strftime('%H:%M') if local else None,
+                'patient_id': a.patient.patient_id if a.patient else None,
+                'patient_name': a.patient.name if a.patient else None,
+                'treatment_id': a.treatment_id, 'treatment': a.treatment.name if a.treatment else None,
+                'session_number': a.session_number, 'total_sessions': a.total_sessions}
+
+    def session(s):
+        c = s.course
+        return {'planned_session_id': s.id, 'course_id': c.id, 'session_number': s.session_number,
+                'planned_date': str(s.planned_date),
+                'planned_time': s.planned_time.strftime('%H:%M') if s.planned_time else None,
+                'patient_id': c.patient.patient_id if c.patient else None,
+                'patient_name': c.patient.name if c.patient else None,
+                'treatment': c.treatment.name if c.treatment else None}
+
+    upcoming = [a for a in appts if a.status == 'upcoming']
+    in_session = [a for a in appts if a.status == 'in_session']
+    return {
+        'upcoming_appointments_count':   len(upcoming),
+        'in_session_appointments_count': len(in_session),
+        'planned_course_sessions_count': len(sessions),
+        'upcoming_appointments':         [appt(a) for a in upcoming],
+        'in_session_appointments':       [appt(a) for a in in_session],
+        'planned_course_sessions':       [session(s) for s in sessions],
+    }
+
+
+def _set_active(user, active):
+    """Deactivate / reactivate a staff member. Deactivating also ends their sessions and stops pushes."""
+    if user.is_active == active:
+        return False
+    user.is_active = active
+    user.save(update_fields=['is_active'])
+    if not active:
+        try:
+            from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
+            for t in OutstandingToken.objects.filter(user=user):
+                BlacklistedToken.objects.get_or_create(token=t)
+        except Exception:
+            pass
+        try:
+            from notifications.models import DeviceToken
+            DeviceToken.objects.filter(user=user, is_active=True).update(is_active=False)
+        except Exception:
+            pass
+    return True
+
+
+def _activation_response(user, changed):
+    name = user.username or user.email
+    data = _format_staff(user)
+    if user.is_active:
+        data['message'] = f'{name} has been reactivated.' if changed else f'{name} is already active.'
+    else:
+        data['message'] = (f'{name} has been deactivated and can no longer log in.' if changed
+                           else f'{name} is already deactivated.')
+    data.update(_upcoming_work(user))
+    return data
 
 
 class StaffDetailView(APIView):
@@ -635,10 +720,23 @@ class StaffDetailView(APIView):
         if user is None:
             return Response({'error': 'Staff member not found.'}, status=404)
 
+        active = None
+        if 'is_active' in request.data:
+            raw = request.data.get('is_active')
+            active = raw if isinstance(raw, bool) else {'true': True, '1': True, 'false': False, '0': False}.get(
+                str(raw).strip().lower())
+            if active is None:
+                return Response({'is_active': 'Use true or false.'}, status=400)
+
         # Support both JSON and multipart (form-data for image upload)
         serializer = StaffUpdateSerializer(user, data=request.data, partial=True)
         if serializer.is_valid():
             updated_user = serializer.save()
+            if active is not None:
+                changed = _set_active(updated_user, active)
+                data = _activation_response(updated_user, changed)
+                data['message'] = 'Staff member updated successfully. ' + data['message']
+                return Response(data)
             # Handle image file upload — save file and return URL
             image_file = request.FILES.get('profile_image')
             if image_file:
@@ -664,10 +762,44 @@ class StaffDetailView(APIView):
         user = self._get_staff_or_404(pk)
         if user is None:
             return Response({'error': 'Staff member not found.'}, status=404)
-        # Deactivate instead of hard delete — blocks login, preserves data
-        user.is_active = False
-        user.save()
-        return Response({'message': f'{user.username or user.email} has been deactivated and can no longer login.'})
+        # Never a hard delete: same as POST /deactivate/ (blocks login, keeps all history)
+        return Response(_activation_response(user, _set_active(user, False)))
+
+
+class StaffActivationView(APIView):
+    """
+    Deactivate instead of delete — history (appointments, notes, payments, stats) keeps pointing at them.
+
+    GET  /api/users/staff/<id>/upcoming-work/   what is still assigned (for the warning before confirming)
+    POST /api/users/staff/<id>/deactivate/      blocks login, ends their sessions, stops pushes
+    POST /api/users/staff/<id>/reactivate/
+    (PATCH /api/users/staff/<id>/ {"is_active": false|true} and DELETE do the same.)
+
+    Every response: the staff record (is_active included), message, and
+      upcoming_appointments_count / in_session_appointments_count / planned_course_sessions_count
+      plus the lists. Nothing is cancelled or reassigned automatically; appointments in session can
+      still be completed.
+    """
+    permission_classes = [IsAdmin]
+    action = None
+
+    def _staff(self, pk):
+        return User.objects.filter(pk=pk, role__in=['reception', 'therapist']).first()
+
+    def get(self, request, pk):
+        user = self._staff(pk)
+        if user is None:
+            return Response({'error': 'Staff member not found.'}, status=404)
+        data = _format_staff(user)
+        data.update(_upcoming_work(user))
+        return Response(data)
+
+    def post(self, request, pk):
+        user = self._staff(pk)
+        if user is None:
+            return Response({'error': 'Staff member not found.'}, status=404)
+        changed = _set_active(user, self.action == 'reactivate')
+        return Response(_activation_response(user, changed))
 
 def _staff_treatments(user):
     """Treatments assigned to this staff member (own clinic only), by name."""

@@ -221,7 +221,7 @@ class PackageScheduleSessionView(APIView):
             return Response({'error': 'staff_id, room_id, date and time are required.'}, status=400)
 
         try:
-            staff = User.objects.get(id=staff_id, role__in=['therapist', 'reception'])
+            staff = User.objects.get(id=staff_id, role__in=['therapist', 'reception'], is_active=True)
         except User.DoesNotExist:
             return Response({'error': 'Staff not found.'}, status=404)
 

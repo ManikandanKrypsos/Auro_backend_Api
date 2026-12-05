@@ -857,6 +857,9 @@ class AvailableSlotsView(APIView):
             staff = User.objects.get(id=staff_id, role__in=['therapist', 'reception'])
         except User.DoesNotExist:
             return Response({'error': 'Staff not found.'}, status=404)
+        if not staff.is_active:
+            return Response({'error': 'This staff member is deactivated. Choose another.',
+                             'code': 'staff_inactive'}, status=400)
 
         try:
             treatment = Treatment.objects.get(id=service_id)
