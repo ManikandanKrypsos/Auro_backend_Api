@@ -1,6 +1,7 @@
 """
 Creating notifications. Call notify(...) after the change it describes has been saved.
 It never raises: a notification problem must not break the action that caused it.
+Each row is also pushed over FCM to the recipient's registered devices (see push.py).
 """
 import logging
 
@@ -43,10 +44,15 @@ def notify(recipients, type_, message, ref=None, actor=None):
             return 0
         off = set(NotificationPreference.objects.filter(user_id__in=people, type=type_, enabled=False)
                   .values_list('user_id', flat=True))
-        rows = [Notification(clinic_id=u.clinic_id, recipient=u, actor=actor, type=type_,
-                             message=message[:300], ref=ref or {})
+        # One create per row (not bulk_create): MySQL doesn't return bulk-created ids, and the push needs them.
+        rows = [Notification.objects.create(clinic_id=u.clinic_id, recipient=u, actor=actor, type=type_,
+                                            message=message[:300], ref=ref or {})
                 for pk, u in people.items() if pk not in off]
-        Notification.objects.bulk_create(rows)
+        try:
+            from .push import push_after_commit
+            push_after_commit([n.id for n in rows])
+        except Exception:
+            log.exception('Could not schedule push for %s', type_)
         return len(rows)
     except Exception:
         log.exception('Could not create %s notification', type_)

@@ -1,5 +1,6 @@
 """
-In-app notifications (the bell). The app polls; nothing is pushed.
+In-app notifications (the bell). Each one is also pushed over FCM to the user's registered devices
+(see push.py); the feed stays the source of truth, so polling still works as a fallback.
 
 GET   /api/notifications/?is_read=false&type=leave_requested&page=1&page_size=20
 GET   /api/notifications/unread-count/
@@ -7,6 +8,7 @@ PATCH /api/notifications/<id>/            {"is_read": true | false}
 POST  /api/notifications/mark-all-read/   (optional {"type": "..."})
 GET   /api/notifications/preferences/
 PATCH /api/notifications/preferences/     {"leave_requested": false, ...}
+GET / POST / DELETE /api/notifications/device-tokens/   FCM device tokens (see DeviceTokenView)
 """
 from django.core.paginator import Paginator
 from django.utils import timezone
@@ -152,3 +154,50 @@ class PreferencesView(APIView):
         for t, v in data.items():
             NotificationPreference.objects.update_or_create(user_id=request.user.pk, type=t, defaults={'enabled': v})
         return Response(self._payload(request))
+
+
+class DeviceTokenView(APIView):
+    """
+    FCM device tokens for push notifications (the current user's).
+
+    POST   /api/notifications/device-tokens/   {"token": "<fcm token>", "platform": "ios" | "android" | "web"}
+           Register (or refresh) this device. Call after login and whenever FCM gives a new token.
+           A token registered by someone else before moves to the current user. 201 new / 200 existing.
+    DELETE /api/notifications/device-tokens/   {"token": "..."}  (or ?token=...)
+           Stop pushing to this device — call on logout, before the session is dropped. 200 either way.
+           POST /api/users/logout/ also accepts "device_token" and does the same.
+    GET    /api/notifications/device-tokens/   this user's active devices (token shortened).
+    """
+    permission_classes = [IsClinicStaff]
+
+    def get(self, request):
+        from .models import DeviceToken
+        rows = DeviceToken.objects.filter(user=request.user, is_active=True).order_by('-last_seen_at')
+        return Response([{'id': t.id, 'platform': t.platform, 'token': f'{t.token[:12]}…',
+                          'created_at': t.created_at, 'last_seen_at': t.last_seen_at} for t in rows])
+
+    def post(self, request):
+        from .models import DeviceToken
+        token = str(request.data.get('token') or '').strip()
+        platform = str(request.data.get('platform') or '').strip().lower()
+        errors = {}
+        if not token:
+            errors['token'] = 'Required.'
+        elif len(token) > 512:
+            errors['token'] = 'At most 512 characters.'
+        if platform not in dict(DeviceToken.PLATFORMS):
+            errors['platform'] = 'Use ios, android or web.'
+        if errors:
+            return Response(errors, status=400)
+        device, created = DeviceToken.objects.update_or_create(
+            token=token, defaults={'user': request.user, 'platform': platform, 'is_active': True})
+        return Response({'id': device.id, 'platform': device.platform, 'is_active': True,
+                         'message': 'Device registered.'}, status=201 if created else 200)
+
+    def delete(self, request):
+        from .models import DeviceToken
+        token = str(request.data.get('token') or request.query_params.get('token') or '').strip()
+        if not token:
+            return Response({'token': 'Required.'}, status=400)
+        n = DeviceToken.objects.filter(token=token, user=request.user, is_active=True).update(is_active=False)
+        return Response({'message': 'Device unregistered.' if n else 'Device was not registered.'})

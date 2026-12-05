@@ -176,7 +176,15 @@ class LoginView(APIView):
 
 
 class LogoutView(APIView):
+    """POST {refresh_token, device_token?} — device_token (the FCM token) also stops pushes to this device."""
     def post(self, request):
+        device_token = str(request.data.get('device_token') or '').strip()
+        if device_token and getattr(request.user, 'is_authenticated', False):
+            try:
+                from notifications.models import DeviceToken
+                DeviceToken.objects.filter(token=device_token, user=request.user).update(is_active=False)
+            except Exception:
+                pass
         try:
             refresh_token = request.data.get('refresh_token')
             token = RefreshToken(refresh_token)

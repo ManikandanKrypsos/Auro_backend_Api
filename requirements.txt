@@ -63,3 +63,4 @@ yarl==1.23.0
 stripe==11.4.0
 cloudinary==1.41.0
 django-sendgrid-v5
+google-auth==2.35.0
