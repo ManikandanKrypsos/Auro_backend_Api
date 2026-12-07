@@ -60,7 +60,8 @@ def _visible(request):
     qs = ConsentRecord.objects.select_related('patient', 'uploaded_by')
     if _role(request) == 'therapist':
         u = request.user
-        qs = qs.filter(Q(patient__appointments__staff=u) | Q(patient__created_by=u)).distinct()
+        from .access import therapist_patients_q
+        qs = qs.filter(therapist_patients_q(u, 'patient__'))
     return qs
 
 

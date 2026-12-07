@@ -75,6 +75,10 @@ class Patient(models.Model):
     tags              = models.CharField(max_length=100, blank=True)
     created_by        = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
                                           related_name='created_patients')   # set automatically on create
+    # The patient's treating therapist: a therapist who creates the patient is set automatically;
+    # admin / reception may set or change it. They see the patient in "my patients" without a booking.
+    assigned_therapist = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True,
+                                           blank=True, related_name='assigned_patients')
     created_at        = models.DateTimeField(auto_now_add=True)
 
     def save(self, *args, **kwargs):

@@ -78,11 +78,16 @@ class PatientViewSet(viewsets.ModelViewSet):
             user_role = ''
 
         if user_role == 'therapist':
-            from appointments.models import Appointment
-            patient_ids = Appointment.objects.filter(
-                staff_id=self.request.user.pk
-            ).values_list('patient_id', flat=True).distinct()
-            qs = qs.filter(Q(id__in=patient_ids) | Q(created_by_id=self.request.user.pk))
+            from .access import therapist_patients_q
+            qs = qs.filter(therapist_patients_q(self.request.user))
+        else:
+            # admin / reception: ?assigned_therapist_id=8 (or "none" for unassigned)
+            raw = str(self.request.query_params.get('assigned_therapist_id', '') or '').strip().lower()
+            if raw == 'none':
+                qs = qs.filter(assigned_therapist__isnull=True)
+            elif raw.isdigit():
+                qs = qs.filter(assigned_therapist_id=int(raw))
+        qs = qs.select_related('assigned_therapist')
 
         search   = self.request.query_params.get('search', '')
         category = self.request.query_params.get('category', '')
@@ -137,7 +142,10 @@ class PatientViewSet(viewsets.ModelViewSet):
         return [IsAuthenticated()]
 
     def perform_create(self, serializer):
-        serializer.save(created_by=self.request.user)
+        extra = {}
+        if getattr(self.request.user, 'role', '') == 'therapist':
+            extra['assigned_therapist_id'] = self.request.user.pk     # a therapist's new patient is theirs
+        serializer.save(created_by=self.request.user, **extra)
 
     def _handle_image_upload(self, request, patient):
         """Save uploaded image file and update patient.image field."""
@@ -221,7 +229,8 @@ class PatientViewSet(viewsets.ModelViewSet):
                 from appointments.models import Appointment
                 treated = set(Appointment.objects.filter(staff_id=request.user.pk, patient__in=rows)
                               .values_list('patient_id', flat=True))
-                visible = {p.id for p in rows if p.id in treated or p.created_by_id == request.user.pk}
+                visible = {p.id for p in rows if p.id in treated
+                           or request.user.pk in (p.created_by_id, p.assigned_therapist_id)}
             return [{
                 'id':              p.patient_id,
                 'db_id':           p.id,

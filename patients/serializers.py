@@ -101,11 +101,30 @@ def visit_stats(instance):
 
 class PatientSerializer(serializers.ModelSerializer):
     age = serializers.SerializerMethodField()
+    # write: assigned_therapist_id (admin / reception; null clears). Read: assigned_therapist_id + _name.
+    assigned_therapist_id = serializers.IntegerField(required=False, allow_null=True, write_only=True)
 
     class Meta:
         model  = Patient
         fields = '__all__'
-        read_only_fields = ['patient_id', 'id', 'created_by', 'clinic']
+        read_only_fields = ['patient_id', 'id', 'created_by', 'clinic', 'assigned_therapist']
+
+    def validate_assigned_therapist_id(self, value):
+        from users.models import User
+        request = self.context.get('request')
+        current = self.instance.assigned_therapist_id if self.instance is not None else None
+        if value == current:
+            return value
+        if getattr(getattr(request, 'user', None), 'role', '') == 'therapist':
+            raise serializers.ValidationError('Only admin or reception can change the assigned therapist.')
+        if value is None:
+            return value
+        staff = User.objects.filter(pk=value, role='therapist').first()
+        if staff is None:
+            raise serializers.ValidationError('Not a therapist of this clinic.')
+        if not staff.is_active:
+            raise serializers.ValidationError('This staff member is deactivated. Choose another.')
+        return value
 
     def get_age(self, obj):
         if not obj.dob:
@@ -130,6 +149,10 @@ class PatientSerializer(serializers.ModelSerializer):
         data['bloodType'] = data.pop('blood_type')
         data['skinType']  = data.pop('skin_type')
         data['createdAt'] = data.pop('created_at')
+
+        data['assigned_therapist_id'] = data.pop('assigned_therapist', None)
+        t = instance.assigned_therapist if instance.assigned_therapist_id else None
+        data['assigned_therapist_name'] = (t.username or t.email.split('@')[0]) if t else None
 
         # Marketing source with id and label
         marketing_id = data.pop('marketing_source')

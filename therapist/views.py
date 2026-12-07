@@ -149,7 +149,8 @@ class TherapistTodayView(APIView):
 class TherapistPatientsView(APIView):
     """
     GET /api/therapist/patients/
-    Returns ONLY patients who have had appointments with the logged-in therapist.
+    The logged-in therapist's patients: those they have (or had) appointments with, added themselves,
+    or are the assigned therapist of (same rule as GET /api/patients/ for a therapist).
 
     Filters:
     ?search=name
@@ -163,14 +164,9 @@ class TherapistPatientsView(APIView):
         except User.DoesNotExist:
             return Response({'error': 'User not found.'}, status=404)
 
-        # Get patient IDs from this therapist's appointments only
-        patient_ids = Appointment.objects.filter(
-            staff=therapist
-        ).values_list('patient_id', flat=True).distinct()
-
-        qs = Patient.objects.filter(
-            id__in=patient_ids
-        ).order_by('-created_at')
+        from patients.access import therapist_patients_q
+        qs = (Patient.objects.filter(therapist_patients_q(therapist))
+              .select_related('assigned_therapist').order_by('-created_at'))
 
         search   = request.query_params.get('search', '').strip()
         category = request.query_params.get('category', '').strip()

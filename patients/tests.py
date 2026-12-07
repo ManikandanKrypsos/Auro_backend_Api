@@ -53,3 +53,74 @@ class DataFixMigrationTests(TestCase):
         mig.forwards(apps, None)
         bad.refresh_from_db(); ok.refresh_from_db()
         self.assertEqual((bad.status, ok.status), ('pending', 'signed'))
+
+
+class AssignedTherapistTests(TestCase):
+    def setUp(self):
+        import datetime
+        from django.utils import timezone
+        from rest_framework.test import APIClient
+        from tenants.models import Clinic
+        from users.models import User
+        self.clinic = Clinic.objects.create(name='Assign clinic', status='active',
+                                            trial_end=timezone.now() + datetime.timedelta(days=30))
+        mk = lambda name, role: User.objects.create_user(username=name, email=f'{name}@example.test',
+                                                         password='Unused-test-pw-123', role=role, clinic=self.clinic)
+        self.admin, self.tara, self.theo = mk('aboss', 'admin'), mk('tara', 'therapist'), mk('theo', 'therapist')
+        self.client = APIClient()
+
+    def _as(self, user):
+        self.client.force_authenticate(user)
+        return self.client
+
+    def _ids(self, r):
+        rows = r.data['results'] if isinstance(r.data, dict) else r.data
+        return {p['id'] for p in rows}
+
+    def test_therapist_created_patient_is_assigned_and_listed(self):
+        r = self._as(self.tara).post('/api/patients/', {'name': 'Walk In', 'phone': '555'}, format='json')
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual((r.data['assigned_therapist_id'], r.data['assigned_therapist_name']), (self.tara.id, 'tara'))
+        pid = r.data['id']
+        self.assertIn(pid, self._ids(self._as(self.tara).get('/api/therapist/patients/')))
+        self.assertIn(pid, self._ids(self._as(self.tara).get('/api/patients/')))
+        self.assertNotIn(pid, self._ids(self._as(self.theo).get('/api/therapist/patients/')))
+        # a therapist can't hand the patient to someone else
+        r = self._as(self.tara).patch(f'/api/patients/{pid}/', {'assigned_therapist_id': self.theo.id}, format='json')
+        self.assertEqual(r.status_code, 400)
+
+    def test_admin_creates_unassigned_or_assigns(self):
+        r = self._as(self.admin).post('/api/patients/', {'name': 'Front Desk', 'phone': '1'}, format='json')
+        self.assertIsNone(r.data['assigned_therapist_id'])
+        pid = r.data['id']
+        self.assertNotIn(pid, self._ids(self._as(self.theo).get('/api/therapist/patients/')))
+
+        r = self._as(self.admin).patch(f'/api/patients/{pid}/', {'assigned_therapist_id': self.theo.id}, format='json')
+        self.assertEqual((r.status_code, r.data['assigned_therapist_id']), (200, self.theo.id))
+        self.assertIn(pid, self._ids(self._as(self.theo).get('/api/therapist/patients/')))
+        self.assertEqual(self._as(self.theo).get(f'/api/patients/{pid}/').status_code, 200)
+        self.assertEqual(self._ids(self._as(self.admin).get(f'/api/patients/?assigned_therapist_id={self.theo.id}')),
+                         {pid})
+        self.assertEqual(self._as(self.admin).get(f'/api/patients/?assigned_therapist_id=none').status_code, 200)
+
+        r = self._as(self.admin).post('/api/patients/', {'name': 'Pre', 'phone': '2', 'assigned_therapist_id': self.tara.id},
+                                      format='json')
+        self.assertEqual(r.data['assigned_therapist_id'], self.tara.id)
+        bad = self._as(self.admin).post('/api/patients/', {'name': 'X', 'phone': '3', 'assigned_therapist_id': self.admin.id},
+                                        format='json')
+        self.assertEqual(bad.status_code, 400)
+        self.theo.is_active = False
+        self.theo.save()
+        r = self._as(self.admin).patch(f'/api/patients/{r.data["id"]}/', {'assigned_therapist_id': self.theo.id}, format='json')
+        self.assertEqual(r.status_code, 400)
+
+    def test_backfill_assigns_therapist_creators(self):
+        import importlib
+        from django.apps import apps
+        mig = importlib.import_module('patients.migrations.0009_patient_assigned_therapist')
+        mine = Patient.objects.create(name='Old walk-in', phone='9', created_by=self.tara, clinic=self.clinic)
+        desk = Patient.objects.create(name='Old desk', phone='8', created_by=self.admin, clinic=self.clinic)
+        mig.backfill(apps, None)
+        mine.refresh_from_db()
+        desk.refresh_from_db()
+        self.assertEqual((mine.assigned_therapist_id, desk.assigned_therapist_id), (self.tara.id, None))

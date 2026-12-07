@@ -231,7 +231,8 @@ class CourseListView(APIView):
                 return error(404, 'patient_not_found', 'Patient not found.')
             qs = qs.filter(patient=patient)
         elif getattr(request.user, 'role', '') == 'therapist':
-            qs = qs.filter(Q(patient__appointments__staff=request.user) | Q(patient__created_by=request.user)).distinct()
+            from patients.access import therapist_patients_q
+            qs = qs.filter(therapist_patients_q(request.user, 'patient__'))
         if p.get('status'):
             qs = qs.filter(status__in=[s.strip() for s in p['status'].split(',') if s.strip()])
         if p.get('treatment_id') and str(p['treatment_id']).isdigit():
