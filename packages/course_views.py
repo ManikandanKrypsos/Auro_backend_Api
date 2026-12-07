@@ -13,7 +13,9 @@ POST   /api/courses/<id>/progress/                        {date?, progress_pct?,
 PATCH  /api/courses/<id>/progress/<entry_id>/   DELETE
 POST   /api/courses/<id>/plan/                            {planned_date, planned_time?, staff_id?, notes?, session_number?, appointment_id?}
 PATCH  /api/courses/<id>/plan/<planned_id>/     DELETE
-POST   /api/courses/<id>/plan/generate/                   {start_date, count?, every_value?, every_unit?, planned_time?, staff_id?}
+POST   /api/courses/<id>/plan/generate/                   {mode?, start_date, count?, every_value?, every_unit?, planned_time?, staff_id?}
+                                                          mode "replace" (default): re-plan the unbooked sessions
+                                                          mode "append": add sessions after the last planned one
 
 Who: any clinic staff. Therapists only for patients they can see (treated or added by them).
 """
@@ -480,11 +482,25 @@ def _add(d, value, unit):
     return datetime.date(y, m, min(d.day, calendar.monthrange(y, m)[1]))
 
 
+PLAN_MODES = ('replace', 'append')
+
+
 class CoursePlanGenerateView(APIView):
     """
-    Fills the plan from start_date at the protocol's frequency (or every_value + every_unit).
-    count: how many sessions (default: the package's sessions not yet completed or planned).
-    Existing planned sessions are kept; numbering continues after them.
+    Builds sessions at the protocol's frequency (or every_value + every_unit), planned_time / staff_id optional.
+
+    mode "replace" (default) — "Generate / Regenerate plan":
+        every planned session NOT yet linked to an appointment (state planned or overdue) is removed and a
+        fresh schedule is built from start_date. Sessions linked to an appointment (booked, in_session,
+        completed, cancelled, no_show) are kept as they are, and keep their numbers; the new sessions take
+        the free numbers after the completed ones.
+        count default (package): the package sessions that are neither completed nor kept.
+    mode "append" — "Add sessions":
+        keeps the whole plan and adds count sessions numbered after the last one.
+        start_date optional: default one interval after the last planned date (or today if none).
+        count default (package): the package sessions not yet completed or planned.
+    count is required when the course has no package (1–52).
+    Response: the course (same as GET), plus plan_change {mode, removed, added}.
     """
     permission_classes = [IsClinicStaff]
 
@@ -493,18 +509,38 @@ class CoursePlanGenerateView(APIView):
         if not c:
             return error(404, 'course_not_found', 'Course not found.')
         d, errors = request.data, {}
-        start = _date(d.get('start_date'), 'start_date', errors, required=True)
+        mode = str(d.get('mode') or 'replace').strip().lower()
+        if mode not in PLAN_MODES:
+            return validation_error({'mode': 'Use replace or append.'})
+        replace = mode == 'replace'
         every = d.get('every_value') or c.recommended_frequency_value
         unit = d.get('every_unit') or c.recommended_frequency_unit
         if not str(every or '').isdigit() or int(every) < 1:
             errors['every_value'] = "The protocol has no recommended frequency — send every_value (and every_unit)."
         if unit not in UNITS:
             errors['every_unit'] = 'Use days, weeks or months.'
-        first = _next_number(c)
+        start = _date(d.get('start_date'), 'start_date', errors, required=replace)
+
+        done = course_appointments(c).filter(status='completed').count()
+        if replace:
+            kept = set(c.planned_sessions.filter(appointment__isnull=False).values_list('session_number', flat=True))
+        else:
+            kept = set(c.planned_sessions.values_list('session_number', flat=True))
+
+        def numbers():
+            # replace: free numbers after the completed sessions; append: after the last planned one
+            n = done if replace else max([done, *kept])
+            while True:
+                n += 1
+                if n not in kept:
+                    yield n
+
         count = d.get('count')
         if count in (None, ''):
-            count = (c.package.total_sessions - first + 1) if c.package_id else None
-            if count is None:
+            if c.package_id:
+                count = sum(1 for n in range(done + 1, c.package.total_sessions + 1) if n not in kept) if replace \
+                    else c.package.total_sessions - max([done, *kept])
+            else:
                 errors['count'] = 'How many sessions to plan (required when there is no package).'
         elif not str(count).isdigit() or not 1 <= int(count) <= 52:
             errors['count'] = 'A whole number from 1 to 52.'
@@ -518,12 +554,24 @@ class CoursePlanGenerateView(APIView):
             return validation_error(errors)
         count = int(count)
         if count < 1:
-            return error(400, 'nothing_to_plan', 'All sessions of this package are already completed or planned.')
+            return error(400, 'nothing_to_plan', 'All sessions of this package are already completed or booked.'
+                         if replace else 'All sessions of this package are already completed or planned.')
+        every = int(every)
+        if start is None:                      # append without start_date
+            last = c.planned_sessions.order_by('-planned_date').values_list('planned_date', flat=True).first()
+            start = _add(last, every, unit) if last else timezone.localdate()
+
         with transaction.atomic():
+            removed = 0
+            if replace:
+                removed, _ = c.planned_sessions.filter(appointment__isnull=True).delete()
+            gen = numbers()
             for i in range(count):
-                PlannedSession.objects.create(course=c, session_number=first + i, planned_date=_add(start, int(every) * i, unit),
+                PlannedSession.objects.create(course=c, session_number=next(gen), planned_date=_add(start, every * i, unit),
                                               planned_time=t, staff=staff, notes='')
-        return Response(serialize(c), status=201)
+        data = serialize(c)
+        data['plan_change'] = {'mode': mode, 'removed': removed, 'added': count}
+        return Response(data, status=201)
 
 
 # ── booking → plan link ──────────────────────────────────────────────────────
