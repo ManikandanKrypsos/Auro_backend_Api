@@ -12,6 +12,8 @@ TYPES = {
     'leave_requested':        ('Leave requested',        'A staff member asked for time off',                   ('admin',)),
     'leave_approved':         ('Leave approved',         'Your leave was approved (or added for you)',          ('therapist', 'reception')),
     'leave_rejected':         ('Leave rejected',         'Your leave request was rejected',                    ('therapist', 'reception')),
+    'leave_updated':          ('Leave updated',          'The dates of your approved leave were changed',      ('therapist', 'reception')),
+    'leave_cancelled':        ('Leave cancelled',        'Your approved leave was cancelled',                  ('therapist', 'reception')),
     'appointment_booked':     ('New appointment',        'Someone booked an appointment with you',              ('therapist',)),
     'appointment_rescheduled': ('Appointment rescheduled', 'One of your appointments moved to a new time',      ('therapist',)),
     'appointment_cancelled':  ('Appointment cancelled',  'One of your appointments was cancelled',             ('therapist',)),
@@ -91,6 +93,22 @@ def leave_reviewed(leave, actor, added=False):
     if leave.review_note:
         msg += f' Note: {leave.review_note}'
     notify([leave.staff], type_, msg, {'leave_id': leave.id, 'staff_id': leave.staff_id}, actor)
+
+
+def leave_updated(leave, actor):
+    """An approved leave's dates were changed (it is still approved)."""
+    notify([leave.staff], 'leave_updated', f"Your approved leave was updated to {_dates(leave)}.",
+           {'leave_id': leave.id, 'staff_id': leave.staff_id}, actor)
+
+
+def leave_cancelled(leave, actor, how='cancelled'):
+    """A previously approved leave no longer stands: deleted, rejected or moved back to pending.
+    Call with the leave's approved dates (for a delete, before or right after deleting; leave.id kept)."""
+    msg = (f"Your approved leave for {_dates(leave)} was moved back to pending." if how == 'pending'
+           else f"Your approved leave for {_dates(leave)} was cancelled.")
+    if how == 'rejected' and leave.review_note:
+        msg += f' Note: {leave.review_note}'
+    notify([leave.staff], 'leave_cancelled', msg, {'leave_id': leave.id, 'staff_id': leave.staff_id}, actor)
 
 
 def _when(appt):

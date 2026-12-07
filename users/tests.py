@@ -212,3 +212,56 @@ class LeaveConflictPreflightTests(APITestCase):
         self.assertEqual(r.data['leave']['from_date'], str(away))
         leave.refresh_from_db()
         self.assertEqual(leave.from_date, away)
+
+
+class LeaveChangeNotificationTests(APITestCase):
+    def setUp(self):
+        self.clinic = Clinic.objects.create(name='Notify clinic', status='active',
+                                            trial_end=timezone.now() + datetime.timedelta(days=30))
+        mk = lambda name, role: User.objects.create_user(username=name, email=f'{name}@example.test', password=PW,
+                                                         role=role, clinic=self.clinic)
+        self.admin = mk('nboss', 'admin')
+        self.therapist = mk('nina', 'therapist')
+        self.start = timezone.localdate() + datetime.timedelta(days=20)
+        self.leave = StaffLeave.objects.create(staff=self.therapist, from_date=self.start,
+                                               to_date=self.start + datetime.timedelta(days=2), status='approved')
+        self.url = f'/api/users/staff/{self.therapist.id}/leaves/{self.leave.id}/'
+        self.client.force_authenticate(self.admin)
+
+    def _sent(self):
+        from notifications.models import Notification
+        return [(n.recipient_id, n.type, n.ref, n.message) for n in Notification.objects.order_by('id')]
+
+    def test_dates_change_on_approved_notifies_updated_reason_only_does_not(self):
+        self.client.patch(self.url, {'reason': 'Trip'}, format='json')
+        self.assertEqual(self._sent(), [])
+        new_to = self.start + datetime.timedelta(days=5)
+        r = self.client.patch(self.url, {'to_date': str(new_to)}, format='json')
+        self.assertEqual(r.status_code, 200, r.data)
+        [(who, type_, ref, msg)] = self._sent()
+        self.assertEqual((who, type_), (self.therapist.id, 'leave_updated'))
+        self.assertEqual(ref, {'leave_id': self.leave.id, 'staff_id': self.therapist.id})
+        self.assertIn(new_to.strftime('%d %b %Y'), msg)
+
+    def test_delete_approved_notifies_cancelled(self):
+        r = self.client.delete(self.url)
+        self.assertEqual(r.status_code, 200)
+        [(who, type_, ref, msg)] = self._sent()
+        self.assertEqual((who, type_, ref['leave_id']), (self.therapist.id, 'leave_cancelled', self.leave.id))
+        self.assertIn('was cancelled', msg)
+
+    def test_reject_or_unapprove_approved_notifies_cancelled(self):
+        self.client.patch(self.url, {'status': 'rejected', 'review_note': 'Short-staffed'}, format='json')
+        self.client.patch(self.url, {'status': 'approved', 'confirm_despite_conflicts': True}, format='json')
+        self.client.patch(self.url, {'status': 'pending'}, format='json')
+        sent = self._sent()
+        self.assertEqual([t for _, t, _, _ in sent], ['leave_cancelled', 'leave_approved', 'leave_cancelled'])
+        self.assertIn('Short-staffed', sent[0][3])
+        self.assertIn('moved back to pending', sent[2][3])
+
+    def test_pending_leave_changes_and_delete_are_silent(self):
+        self.leave.status = 'pending'
+        self.leave.save()
+        self.client.patch(self.url, {'to_date': str(self.start + datetime.timedelta(days=4))}, format='json')
+        self.client.delete(self.url)
+        self.assertEqual(self._sent(), [])

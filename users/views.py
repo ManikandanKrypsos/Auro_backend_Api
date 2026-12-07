@@ -1390,8 +1390,11 @@ class LeaveDetailView(APIView):
            Approving, or moving an approved leave's dates, is held back the same way as POST when it
            covers booked appointments (needs_confirmation, leave = the stored record, unchanged)
            unless "confirm_despite_conflicts": true is sent.
+           Notifies the therapist: leave_updated when an approved leave's dates change,
+           leave_cancelled when an approved leave is rejected or moved back to pending.
     DELETE /api/users/staff/<staff_id>/leaves/<id>/
            admin: any · therapist: withdraw own pending request
+           Deleting an approved leave notifies the therapist (leave_cancelled).
     """
     permission_classes = [IsClinicStaff]
 
@@ -1450,6 +1453,7 @@ class LeaveDetailView(APIView):
                                   confirmed, current=entry)
             if gate:
                 return gate
+        old_from, old_to = entry.from_date, entry.to_date
         for field, value in d.items():
             setattr(entry, field, value)
         status_before = entry.status
@@ -1458,9 +1462,16 @@ class LeaveDetailView(APIView):
         elif is_admin and 'review_note' in request.data:
             entry.review_note = str(request.data.get('review_note') or '')[:255]
         entry.save()
-        if entry.status != status_before:
-            from notifications import service as notify
+        from notifications import service as notify
+        if status_before == 'approved' and entry.status != 'approved':
+            # it was on the therapist's calendar and no longer is
+            approved_dates = StaffLeave(pk=entry.pk, staff=entry.staff, from_date=old_from, to_date=old_to,
+                                        review_note=entry.review_note)
+            notify.leave_cancelled(approved_dates, request.user, how=entry.status)
+        elif entry.status != status_before:
             notify.leave_reviewed(entry, request.user)
+        elif entry.status == 'approved' and dates_changed:
+            notify.leave_updated(entry, request.user)
         return _leave_response(entry, gated=True)
 
     def put(self, request, staff_id, pk):
@@ -1476,5 +1487,10 @@ class LeaveDetailView(APIView):
         locked = self._therapist_locked(request, entry)
         if locked:
             return locked
+        was_approved, leave_id = entry.status == 'approved', entry.pk
         entry.delete()
+        if was_approved:
+            from notifications import service as notify
+            entry.pk = entry.id = leave_id          # delete() clears it; the notification keeps the id
+            notify.leave_cancelled(entry, request.user)
         return Response({'message': 'Leave deleted.'})
