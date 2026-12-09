@@ -267,35 +267,48 @@ class SessionCompleteView(APIView):
         return Response(resp)
 
 
+
 class SessionNoteUpdateView(APIView):
     """
     PATCH /api/therapist/sessions/<appointment_id>/note/
-    Update session note fields individually (skin observation, photos, products etc).
 
-    Body (all optional):
-    {
-        "skin_observation":       "Updated observation",
-        "session_notes":          [{"title": "Updated", "description": "Updated advice"}],
-        "products_used":          ["Product A"],
-        "recommended_to_patient": ["Product B"],
-        "next_treatment":         "Next treatment info",
-        "before_photo":           "https://...",
-        "after_photo":            "https://..."
-    }
+    Supports partial updates:
+    - before_photo only
+    - after_photo only
+    - both photos
+    - any combination of note fields and photos
+
+    Allowed statuses: upcoming, in_session, completed.
     """
     permission_classes = [IsAuthenticated]
 
     def patch(self, request, pk):
         from users.models import User as UserModel
         from patients.models import SessionNote
+        from utils.image_upload import get_image_value
+
         therapist = UserModel.objects.get(pk=request.user.pk)
         appt = _get_appointment(pk, therapist)
-        if not appt:
-            return Response({'error': 'Appointment not found.'}, status=404)
 
+        if not appt:
+            return Response(
+                {'error': 'Appointment not found.'},
+                status=404
+            )
+
+        # Allow photo/note updates before, during, and after the session.
+        allowed_statuses = ('upcoming', 'in_session', 'completed')
+
+        if appt.status not in allowed_statuses:
+            return Response(
+                {'error': f'Cannot update notes for a {appt.status} session.'},
+                status=400
+            )
+
+        # Get existing note or create one.
         try:
             note = appt.session_note
-        except Exception:
+        except SessionNote.DoesNotExist:
             note = SessionNote.objects.create(
                 patient=appt.patient,
                 appointment=appt,
@@ -303,31 +316,48 @@ class SessionNoteUpdateView(APIView):
                 treatment_name=appt.treatment.name if appt.treatment else '',
             )
 
-        from utils.image_upload import get_image_value
-        fields = ['skin_observation', 'session_notes', 'products_used',
-                  'recommended_to_patient', 'next_treatment']
+        # Update only the fields included in the request.
+        fields = [
+            'skin_observation',
+            'session_notes',
+            'products_used',
+            'recommended_to_patient',
+            'next_treatment',
+        ]
+
         for field in fields:
             if field in request.data:
                 setattr(note, field, request.data[field])
 
-        # Handle photo uploads
-        if 'before_photo' in request.data or 'before_photo' in request.FILES:
-            note.before_photo = get_image_value(request, 'before_photo', folder='session_photos', prefix='before')
-        if 'after_photo' in request.data or 'after_photo' in request.FILES:
-            note.after_photo = get_image_value(request, 'after_photo', folder='session_photos', prefix='after')
+        # Upload Before photo immediately when provided.
+        if 'before_photo' in request.data:
+            note.before_photo = get_image_value(
+                request, 'before_photo',
+                folder='session_photos',
+                prefix='before'
+            )
+
+        # Upload After photo immediately when provided.
+        if 'after_photo' in request.data:
+            note.after_photo = get_image_value(
+                request, 'after_photo',
+                folder='session_photos',
+                prefix='after'
+            )
 
         note.save()
 
         return Response({
-            'message':               'Note updated.',
-            'note_id':               note.id,
-            'skin_observation':      note.skin_observation,
-            'session_notes':         note.session_notes,
-            'products_used':         note.products_used,
+            'message': 'Session note updated successfully.',
+            'note_id': note.id,
+            'status': appt.status,
+            'skin_observation': note.skin_observation,
+            'session_notes': note.session_notes,
+            'products_used': note.products_used,
             'recommended_to_patient': note.recommended_to_patient,
-            'next_treatment':        note.next_treatment,
-            'before_photo':          _make_full_url(note.before_photo, request) or None,
-            'after_photo':           _make_full_url(note.after_photo, request) or None,
+            'next_treatment': note.next_treatment,
+            'before_photo': _make_full_url(note.before_photo, request),
+            'after_photo': _make_full_url(note.after_photo, request),
         })
 
 
