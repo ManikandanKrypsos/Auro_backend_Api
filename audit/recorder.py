@@ -38,8 +38,8 @@ ACTIONS = {
     'session_note_deleted':       ('clinical', 'Session note deleted'),
     'document_created':           ('clinical', 'Document added'),
     'document_signed':            ('clinical', 'Consent signed'),
-    'document_updated':           ('clinical', 'Document updated'),
-    'document_deleted':           ('clinical', 'Document deleted'),
+    'document_unsigned':          ('clinical', 'Consent marked unsigned'),
+    'document_updated':           ('clinical', 'Document replaced'),
     # financial
     'invoice_created':            ('financial', 'Invoice created'),
     'invoice_updated':            ('financial', 'Invoice edited'),
@@ -221,10 +221,42 @@ class DocumentSpec(Spec):
     def target(self, obj):
         return obj.pk, f'{obj.title} ({obj.get_type_display()})'
 
+    def created(self, obj, after):
+        # Booking creates a pending ConsentRecord placeholder with no file.
+        # It is not a document upload and must not create a 'Document added' event.
+        if not after.get('file_url'):
+            return None
+        return 'document_created', ''
+
     def updated(self, obj, before, after, changed):
-        if 'status' in changed and after.get('status') == 'signed':
-            return 'document_signed', ''
-        return 'document_updated', ''
+        # Only a real file attachment/replacement or a signature-state change is
+        # meaningful in the document audit trail. Ignore title/notes/metadata edits.
+        if 'file_url' in changed and after.get('file_url'):
+            if not before.get('file_url'):
+                return 'document_created', ''
+            return 'document_updated', ''
+
+        # A status transition is authoritative, even if historical signature
+        # flags have not yet been normalized by an older client.
+        if 'status' in changed:
+            if after.get('status') == 'signed':
+                return 'document_signed', ''
+            if before.get('status') == 'signed' and after.get('status') != 'signed':
+                return 'document_unsigned', ''
+
+        signature_fields = {'patient_signed', 'therapist_signed'}
+        if signature_fields.intersection(changed):
+            is_signed = bool(after.get('patient_signed') or after.get('therapist_signed'))
+            was_signed = bool(before.get('patient_signed') or before.get('therapist_signed'))
+            if is_signed and not was_signed:
+                return 'document_signed', ''
+            if was_signed and not is_signed:
+                return 'document_unsigned', ''
+        return None
+
+    def deleted(self, obj, before):
+        # Document audit entries are limited to actual file and signature events.
+        return None
 
 
 class InvoiceSpec(Spec):
